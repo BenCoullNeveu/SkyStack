@@ -15,11 +15,39 @@ PIXINSIGHT_PATH = r"C:\Program Files\PixInsight\bin\PixInsight.exe"
 CONFIG_DIR = Path("C:/Temp/PixStack")
 INPUT_FILES_JSON = CONFIG_DIR / "input_files.json"
 PARAMS_JSON = CONFIG_DIR / "params.json"
+CALIBRATION_LOG = CONFIG_DIR / "calibration_log.txt"   # written by pixscripts/calibration_script.js
+
+
+# The PixInsight instance this process launched (launch_pixinsight), watched while
+# waiting for a script so a crash fails the job at once instead of at the timeout.
+_ACTIVE_PROCESS = None
+PIXINSIGHT_OUTPUT_LOG = CONFIG_DIR / "pixinsight_output.log"
+
+
+# ImageIntegration throws on fewer source images, and a script that throws never writes its
+# completion sentinel -- so check before starting it rather than wait for the timeout.
+MIN_INTEGRATION_FRAMES = 3
+
+
+class TooFewFrames(ValueError):
+    """Fewer than MIN_INTEGRATION_FRAMES images to integrate."""
+
+
+def check_enough_frames(files, what: str) -> None:
+    n = len(list(files))
+    if n < MIN_INTEGRATION_FRAMES:
+        raise TooFewFrames(f"{what}: only {n} image(s); PixInsight needs at least "
+                           f"{MIN_INTEGRATION_FRAMES} to integrate")
+
+
+class PixInsightExited(RuntimeError):
+    """The PixInsight instance went away (crashed or was closed) while a script ran."""
 
 
 def _wait_for_sentinel(path: Path, timeout_s: float, poll_interval: float = 1.0):
     """Poll for `path` to appear, raising TimeoutError if it doesn't within
-    timeout_s seconds.
+    timeout_s seconds -- or PixInsightExited as soon as the instance this
+    process launched is gone (no point waiting for a crashed PixInsight).
 
     A non-zero PixInsight.exe exit code is not the only failure mode: a
     script can throw partway through (e.g. ImageIntegration rejecting a
@@ -29,6 +57,15 @@ def _wait_for_sentinel(path: Path, timeout_s: float, poll_interval: float = 1.0)
     """
     deadline = monotonic() + timeout_s
     while not path.exists():
+        proc = _ACTIVE_PROCESS
+        if proc is not None and proc.poll() is not None:
+            sleep(poll_interval)          # it may have written the signal just before exiting
+            if path.exists():
+                break
+            raise PixInsightExited(
+                f"PixInsight (pid {proc.pid}) exited with code {proc.returncode} before finishing "
+                f"-- it crashed or was closed. Its output is in {PIXINSIGHT_OUTPUT_LOG}."
+            )
         if monotonic() > deadline:
             raise TimeoutError(
                 f"Timed out after {timeout_s}s waiting for PixInsight to signal "
@@ -111,6 +148,7 @@ def launch_pixinsight(instance=None,
                       script_path: Path = None,
                       timeout_s: float = 180,
                       use_gpu: bool = True,
+                      cuda_cache_bytes: int = 4 * 1024 ** 3,
                       ):
 
     if script_path is None:
@@ -129,18 +167,28 @@ def launch_pixinsight(instance=None,
     done_path = Path("C:/Temp/PixStack/launch_done.tmp")
     done_path.unlink(missing_ok=True)  # clear a stale sentinel left by a crashed prior launch
 
-    env = None
     if not use_gpu:
         # hides CUDA devices from TensorFlow, so AI processes run on the CPU
         env = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1"}
+    else:
+        # TensorFlow compiles its GPU kernels on first use in each new process and keeps
+        # them in NVIDIA's compute cache; at the default size the cache can't hold them,
+        # so every fresh instance recompiles -- BlurXTerminator & co. then sit at
+        # "initializing" for a long time. RC-Astro recommend a 4 GB cache.
+        env = {**os.environ}
+        if not env.get("CUDA_CACHE_MAXSIZE"):
+            env["CUDA_CACHE_MAXSIZE"] = str(cuda_cache_bytes)
 
     # run using Popen for background running
     try:
-        process = subprocess.Popen(cmd,
-                         stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE,
-                         text=True,
-                         env=env)
+        # PixInsight's own stdout/stderr go to a file: undrained pipes fill up (~64 KB)
+        # and then block PixInsight -- TensorFlow's GPU start-up output alone can do that.
+        PIXINSIGHT_OUTPUT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(PIXINSIGHT_OUTPUT_LOG, "w", encoding="utf-8", errors="replace") as out:
+            process = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT,
+                                       stdin=subprocess.DEVNULL, env=env)
+        global _ACTIVE_PROCESS
+        _ACTIVE_PROCESS = process
         logger.info(f"Launched PixInsight in automation mode: {process.pid}")
 
         _wait_for_sentinel(done_path, timeout_s=timeout_s)
@@ -162,6 +210,9 @@ def close_pixinsight(process):
     #            f"-n={instance}", 
     #            "--force-exit"]
     #     _run_cmd(cmd)
+    global _ACTIVE_PROCESS
+    if _ACTIVE_PROCESS is process:
+        _ACTIVE_PROCESS = None
     try:
         logger.info(f"Terminating PixInsight process {process.pid}")
         process.terminate()
@@ -188,6 +239,7 @@ def stack_with_pixinsight(
     
     # Save input files to JSON
     input_files = [str(Path(f).absolute()) for f in file_list]
+    check_enough_frames(input_files, f"Stacking {Path(output_path).name}")
     save_json(input_files, INPUT_FILES_JSON)
     
     # Save output path to JSON
@@ -239,9 +291,13 @@ def calibrate_with_pixinsight(
     date_obs: datetime.date,
     instance: int = None,
     script_name: str = None,
-    timeout_s: float = 1800
+    timeout_s: float = 1800,
+    token: str = None,
+    evaluate: bool = True,
     ):
-    """Run a PixInsight JavaScript for calibration."""
+    """Run a PixInsight JavaScript for calibration. Outputs are named
+    <light>__<token>_c.xisf; token defaults to date_obs as DDMMYYYY. evaluate: measure
+    noise and PSF signal (for lights; flats calibrated with a dark flat skip it)."""
 
     if script_name is None:
         # absolute, so this works whatever the caller's working directory is
@@ -258,7 +314,8 @@ def calibrate_with_pixinsight(
         "master_flat": str(Path(master_flat).absolute()) if master_flat is not None else "",
         "master_dark": str(Path(master_dark).absolute()) if master_dark is not None else "",
         "output_dir": str(Path(output_dir).absolute()),
-        "prefix": f'__{date_obs.strftime("%d%m%Y")}_c'
+        "prefix": f'__{token or date_obs.strftime("%d%m%Y")}_c',
+        "evaluate": bool(evaluate),
     }, PARAMS_JSON)
     
     # Build the --run argument as a single string
@@ -280,8 +337,9 @@ def calibrate_with_pixinsight(
         run_arg,
     ]
 
-    donepath = Path("C:/Temp/PixStack/calibration_complete.tmp")
+    donepath = CONFIG_DIR / "calibration_complete.tmp"
     donepath.unlink(missing_ok=True)  # clear a stale sentinel left by a crashed prior run
+    CALIBRATION_LOG.unlink(missing_ok=True)
 
     result = _run_cmd(cmd)
     if result.returncode != 0:
@@ -290,11 +348,19 @@ def calibrate_with_pixinsight(
         )
 
     _wait_for_sentinel(donepath, timeout_s=timeout_s)
-    # remove the temporary file
-    while donepath.exists():
-        donepath.unlink(missing_ok=True)
+    signal = _read_signal(donepath)
+    if signal.startswith("error"):
+        raise RuntimeError(f"PixInsight calibration script reported: {signal}\n{pixinsight_log_tail()}")
 
-    return
+
+def pixinsight_log_tail(path: Path = None, lines: int = 40) -> str:
+    """The end of the last calibration run's PixInsight console output (for error reports)."""
+    path = path or CALIBRATION_LOG
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "(no PixInsight console log was written)"
+    return "\n".join(text.splitlines()[-lines:])
 
 def _read_signal(donepath: Path) -> str:
     """Read and remove a sentinel written by a script that reports errors
@@ -332,6 +398,7 @@ def register_with_pixinsight(
     output_dir: Path,
     postfix: str = "_r",
     distortion_correction: bool = True,
+    drizzle_data: bool = False,
     instance: int = None,
     script_path: Path = None,
     timeout_s: float = 7200,
@@ -348,6 +415,7 @@ def register_with_pixinsight(
         "output_dir": str(output_dir.absolute()),
         "postfix": postfix,
         "distortion_correction": bool(distortion_correction),
+        "drizzle_data": bool(drizzle_data),
     }, PARAMS_JSON)
 
     _run_reporting_script(script_path, CONFIG_DIR / "registration_complete.tmp",
@@ -368,6 +436,10 @@ def integrate_with_pixinsight(
     Returns the per-group result list the script writes
     ({"name", "status", "output_path"/"error", ...}).
     """
+    for g in groups:
+        check_enough_frames(g["files"], g["name"])
+        if g.get("drizzle"):
+            check_enough_frames(g["drizzle"]["files"], g["name"] + " (drizzle)")
     if script_path is None:
         script_path = Path(__file__).parent.parent / "pixscripts" / "integration_script.js"
 
@@ -382,6 +454,19 @@ def integrate_with_pixinsight(
                 "files": [Path(f).absolute().as_posix() for f in g["files"]],
                 "output_path": Path(g["output_path"]).absolute().as_posix(),
                 "rejection": g["rejection"],
+                "rejection_params": {k: float(v) for k, v in (g.get("rejection_params") or {}).items()},
+                "local_normalization": bool(g.get("local_normalization", True)),
+                "rejection_maps": bool(g.get("rejection_maps", False)),
+                "range_low": float(g.get("range_low") or 0.0),
+                "console_log": Path(g["console_log"]).absolute().as_posix() if g.get("console_log") else None,
+                "weighting": g.get("weighting", "psf_signal"),
+                # keys exactly as in "files": the script writes the weights CSV from them
+                "weights": {Path(f).absolute().as_posix(): float(w) for f, w in (g.get("weights") or {}).items()},
+                "drizzle": None if not g.get("drizzle") else {
+                    **{k: v for k, v in g["drizzle"].items() if k != "final_path"},
+                    "files": [Path(f).absolute().as_posix() for f in g["drizzle"]["files"]],
+                    "output_path": Path(g["drizzle"]["output_path"]).absolute().as_posix(),
+                },
             }
             for g in groups
         ],

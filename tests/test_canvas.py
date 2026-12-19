@@ -82,6 +82,26 @@ def test_disjoint_frames_have_no_intersection():
         build_canvas([a, b], a, mode="intersection")
 
 
+def test_meridian_flipped_frames_on_the_same_field_overlap():
+    """M45 Chad Howard: after the flip, frames covered the same field turned 180 degrees.
+    Their outlines lie on top of the others' (edges collinear, corners on the edges), and
+    matplotlib's intersects_path called 43 of 178 frames 'not overlapping at all'."""
+    from skystack.canvas import disjoint_frames, overlap_fraction
+    west = [make_frame(f"w{i}", dx=0.3 * i, dy=-0.2 * i) for i in range(6)]
+    east = [make_frame(f"e{i}", dx=0.3 * i, dy=0.2 * i, rot_deg=180.0) for i in range(4)]
+    assert disjoint_frames(west + east, west[0]) == []
+    assert overlap_fraction(np.array([[0, 0], [4, 0], [4, 3], [0, 3]], float),
+                            np.array([[4, 3], [0, 3], [0, 0], [4, 0]], float)) == pytest.approx(1.0)
+
+
+def test_frames_far_apart_are_still_found_disjoint():
+    from skystack.canvas import disjoint_frames
+    main = [make_frame(f"m{i}", dx=i) for i in range(5)]
+    stray = make_frame("stray", dx=1000)
+    touching = make_frame("touch", dx=380)   # 20 px still in common: overlaps
+    assert [f.path.name for f in disjoint_frames(main + [stray, touching], main[0])] == ["stray"]
+
+
 def test_unknown_mode_rejected():
     a = make_frame("a")
     with pytest.raises(ValueError):
@@ -130,3 +150,29 @@ def test_write_reference_round_trips_through_xisf(tmp_path):
     assert np.allclose(np.squeeze(back), data)
     assert meta["FITSKeywords"]["FILTER"][0]["value"] == "L"
     assert meta["FITSKeywords"]["SSCANVAS"][0]["value"] == "union"
+
+
+# ---- orientation that doesn't depend on the meridian flip --------------------------
+
+def test_canvas_orientation_is_the_same_either_side_of_a_meridian_flip():
+    from skystack.canvas import canonical_cd
+
+    east, west = make_frame("east", rot_deg=66.0), make_frame("west", rot_deg=66.0 + 180.0)
+    a = build_canvas([east, west], east)
+    b = build_canvas([east, west], west)
+    assert np.allclose(a.wcs.wcs.cd, b.wcs.wcs.cd)
+    assert (a.width, a.height) == (b.width, b.height)
+    assert np.allclose(canonical_cd(-a.wcs.wcs.cd), a.wcs.wcs.cd)   # idempotent up to the flip
+
+
+def test_canvas_covers_and_ids():
+    from skystack.canvas import canvas_covers, canvas_id
+
+    a, b, c = make_frame("a"), make_frame("b", dx=100), make_frame("c", dx=400)
+    big = build_canvas([a, b], a)
+    assert canvas_covers(big.to_dict(), build_canvas([a], a))           # new frames inside: keep
+    assert not canvas_covers(big.to_dict(), build_canvas([a, c], a))    # extends past it: rebuild
+    turned = build_canvas([make_frame("t", rot_deg=30)], make_frame("t", rot_deg=30))
+    assert not canvas_covers(big.to_dict(), turned)                     # other orientation
+    assert canvas_id(big.to_dict()) == canvas_id(build_canvas([a, b], a).to_dict())
+    assert canvas_id(big.to_dict()) != canvas_id(build_canvas([a], a).to_dict())

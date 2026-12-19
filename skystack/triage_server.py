@@ -20,7 +20,7 @@ import logging
 import secrets
 import threading
 from datetime import datetime
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -96,6 +96,46 @@ def close_session(session_id: str, registry_dir: Optional[Path] = None, **change
         _write(registry_dir, e)
 
 
+FILES_PREFIX = "files"
+PING_REPLY = b"skystack-triage-server"
+CHUNK = 8 * 1024 * 1024
+
+
+DOWNLOAD_KINDS = ("master", "processed", "preview", "color", "continuum")
+
+
+def downloadable_files(config, target: str) -> Dict[tuple, Path]:
+    """{(kind, file name): path} for a target's masters (drizzled too), corrected
+    masters and master previews -- the only files the download route serves.
+    Keyed by kind as well: a corrected master may have its master's name."""
+    from skystack import pipeline as P
+    from skystack.target_summary import preview_path
+
+    paths = P.TargetPaths.from_config(config, target)
+    masters = P.stacked_masters(paths)
+    out = {("master", f.name): f for f in masters}
+    out.update({("processed", f.name): f for f in P.processed_masters(paths)})
+    out.update({("preview", preview_path(m).name): preview_path(m) for m in masters if preview_path(m).exists()})
+    color_dir = paths.processed_dir / "color"
+    if color_dir.exists():
+        out.update({("color", f.name): f for f in color_dir.iterdir() if f.suffix.lower() in (".jpg", ".xisf")})
+    cont_dir = paths.processed_dir / "continuum"
+    if cont_dir.exists():
+        out.update({("continuum", f.name): f for f in cont_dir.glob("*.xisf")})
+    return out
+
+
+def download_kind(path: Path, paths) -> str:
+    folder = Path(path).parent
+    if folder in (paths.processed_dir / "color", paths.processed_dir / "continuum"):
+        return folder.name
+    return "processed" if folder == paths.processed_dir else "preview" if folder.name == "previews" else "master"
+
+
+def download_path(target: str, name: str, kind: str = "master") -> str:
+    return f"/triage/{FILES_PREFIX}/{quote(target)}/{kind}/{quote(name)}"
+
+
 def submit_decisions(entry: Dict[str, Any], decisions: Dict[str, Any], by: Optional[str],
                      registry_dir: Optional[Path] = None, jobs_dir: Optional[Path] = None) -> Dict[str, Any]:
     """Save a session's decisions and queue the follow-up job."""
@@ -146,19 +186,63 @@ class TriageServer:
                 """(entry, rest, visitor) for /[triage/]<session>/<token>/<rest>, or None after replying."""
                 query = parse_qs(urlsplit(self.path).query)
                 self.act_as = (query.get("as") or [None])[0]   # testing a login from this PC
-                visitor = identify(dict(self.headers), access, act_as=self.act_as)
+                visitor = identify(dict(self.headers), access, act_as=self.act_as, address=self.client_address[0])
                 ok, why = may_use_dashboard(visitor, access)
                 if not ok:
+                    if visitor.role == "signed-out":
+                        why = ("Sign in on the SkyStack dashboard on this device first (same address, without "
+                               "/triage), then open this link again.")
                     self._send(403, why.encode(), "text/plain; charset=utf-8")
                     return None
                 parts = [p for p in self.path.split("?")[0].split("/") if p]
                 if parts and parts[0] == "triage":   # with or without tailscale's mount path
                     parts = parts[1:]
+                if parts == ["ping"]:   # lets the dashboard tell this server from anything else on the port
+                    self._send(200, PING_REPLY, "text/plain")
+                    return None
+                if parts and parts[0] == FILES_PREFIX:
+                    self._send_file(parts[1:])
+                    return None
                 entry = load_session(parts[0], registry_dir) if len(parts) >= 2 else None
                 if not entry or not secrets.compare_digest(parts[1], entry["token"]):
                     self._send(404, b"No such review.", "text/plain")
                     return None
                 return entry, "/".join(parts[2:]), visitor
+
+            def _send_file(self, parts):
+                """GET /files/<target>/<name>: a master, corrected master or preview."""
+                from astro_utils.config_loader import load_config
+
+                if len(parts) != 3 or parts[1] not in DOWNLOAD_KINDS:
+                    return self._send(404, b"not found", "text/plain")
+                target, kind, name = unquote(parts[0]), parts[1], unquote(parts[2])
+                try:
+                    path = downloadable_files(load_config(jobs.REPO_ROOT / "config.yaml"), target).get((kind, name))
+                except Exception as e:
+                    logger.warning("download %s/%s: %s", target, name, e)
+                    path = None
+                if path is None or not path.is_file():
+                    return self._send(404, b"No such file for this target.", "text/plain")
+                size = path.stat().st_size
+                self.send_response(200)
+                ctype = "image/jpeg" if path.suffix.lower() == ".jpg" else "application/octet-stream"
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(size))
+                if ctype != "image/jpeg":
+                    self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(path.name)}")
+                self.end_headers()
+                if self.command == "HEAD":
+                    return
+                with open(path, "rb") as fh:
+                    while True:
+                        chunk = fh.read(CHUNK)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+
+            def do_HEAD(self):   # downloads only (the file route answers HEAD itself)
+                if self._route():
+                    self._send(405, b"", "text/plain")
 
             def do_GET(self):
                 routed = self._route()

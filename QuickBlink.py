@@ -185,8 +185,13 @@ def _stretch_params(
     on large frames; max_val is computed from the full array since a single
     max() pass is cheap even at full resolution and, unlike the median,
     benefits from seeing every pixel (a subsample can miss the true peak).
+
+    Pixels that are exactly 0 are left out of the statistics: they're the empty
+    area a union-canvas registration leaves around a frame (or a master), not
+    sky. Counted in, a wide empty border drags the median and the deviation
+    down and skews the stretch of the real data. They still come out black.
     """
-    finite = luminance[np.isfinite(luminance)]
+    finite = luminance[np.isfinite(luminance) & (luminance != 0)]
     if finite.size == 0:
         return 1.0, 0.5, 1.0
 
@@ -194,7 +199,7 @@ def _stretch_params(
     if max_val <= 0:
         return 1.0, 0.5, 1.0
 
-    sample = finite_sample(luminance) / max_val
+    sample = finite_sample(finite) / max_val
     median = float(np.median(sample))
     avg_dev = float(np.mean(np.abs(sample - median)))
 

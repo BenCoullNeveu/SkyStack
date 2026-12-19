@@ -243,8 +243,11 @@ def get_val(key:str, tup:tuple)->any:
 
 def read_image_header_info(path: Path, fmt: str = "auto") -> dict:
     """Extract relevant metadata from image header."""
-    hdr = read_header_info(path, fmt=fmt)
+    return image_header_info(read_header_info(path, fmt=fmt))
 
+
+def image_header_info(hdr: dict) -> dict:
+    """The calibration-relevant values of a header read with read_header_info."""
     return {
         HEADER_FILTER_KEY: hdr.get(HEADER_FILTER_KEY),
         HEADER_ROTATION_KEY: _safe_cast_float(hdr.get(HEADER_ROTATION_KEY)),
@@ -276,7 +279,6 @@ def parse_date_from_header(path: Path=None, hdr=None, fmt: str = "auto"):
     if hdr is None:
         hdr = read_image_header_info(path, fmt=fmt)
     date_str = hdr.get("DATE-LOC") or hdr.get("DATE-OBS")
-    print(date_str)
     if not date_str:
         return None
 
@@ -292,6 +294,31 @@ def parse_date_from_header(path: Path=None, hdr=None, fmt: str = "auto"):
             logger.error("Failed to parse date string %r with format %r: %s", date_str, "%Y-%m-%dT%H:%M:%S.%f", e)
 
     return None
+
+def _parse_header_datetime(value) -> "datetime | None":
+    if not value:
+        return None
+    value = str(value).strip()
+    for candidate in (value, value.split(".")[0] + ("." + value.split(".")[1][:6] if "." in value else "")):
+        for fmt in ("%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                return datetime.strptime(candidate, fmt)
+            except ValueError:
+                continue
+    return None
+
+
+def observing_night(hdr: dict):
+    """The night a frame belongs to: its local date 12 hours earlier, so a whole
+    night (evening to dawn) gets one date -- the evening's, like N.I.N.A.'s
+    session folders. Uses DATE-LOC, else DATE-OBS (UTC). Returns a date or None.
+
+    (parse_date_from_header gives the calendar date instead, which splits a
+    night at midnight -- calibrated frames used to be named with that.)
+    """
+    dt = _parse_header_datetime(hdr.get("DATE-LOC")) or _parse_header_datetime(hdr.get("DATE-OBS"))
+    return (dt - timedelta(hours=12)).date() if dt else None
+
 
 # SUPERSEDED BY parse_date_from_header. Will soon be deprecated.
 def parse_date_from_path(path: Path):
@@ -401,6 +428,23 @@ def _parse_header_date(value):
         return None if pd.isna(ts) else ts.date()
 
 
+def master_night(master_file: Path, hdr: dict = None):
+    """The night a master calibration frame belongs to.
+
+    Masters are named __DDMMYYYY after their session's night (stack_*.py), while
+    their DATE-OBS is when the subs were shot -- for flats taken at dawn, the
+    *next* calendar day. Lights are matched by observing night (observing_night),
+    so the name's night is the one to compare; the header is only a fallback.
+    """
+    name = Path(master_file).name
+    try:
+        return datetime.strptime(name.split("_")[-1].split(".")[0], "%d%m%Y").date()
+    except ValueError:
+        pass
+    hdr = hdr or {}
+    return _parse_header_date(hdr.get("DATE-LOC")) or _parse_header_date(hdr.get("DATE-OBS"))
+
+
 def master_index_row(master_file: Path, type: str = None) -> dict:
     """Header metadata of one master calibration frame, as an index row.
     Raises RuntimeError if the header can't be read."""
@@ -410,8 +454,7 @@ def master_index_row(master_file: Path, type: str = None) -> dict:
     except Exception as e:
         raise RuntimeError(f"Failed to read header for {master_file}: {e}") from e
 
-    date = (_parse_header_date(hdr.get("DATE-LOC")) or _parse_header_date(hdr.get("DATE-OBS"))
-            or parse_date_from_master_path(master_file))
+    date = master_night(master_file, hdr)
     return {
         "path": str(master_file),
         "fmt": master_file.suffix.lower().lstrip("."),

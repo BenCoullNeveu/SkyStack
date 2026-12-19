@@ -58,11 +58,46 @@
   #panel .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   #panel select { flex: 1; min-width: 0; }
   #panel input[type=number] { width: 96px; }
+
+  /* ---- phone layout (body.phone): touch bar, swipe, options and selector on demand ---- */
+  .phone-only { display: none !important; }
+  .controls { display: contents; }               /* computer: the controls sit in the header row */
+  body.phone .phone-only { display: inline-flex !important; }
+  body.phone header { padding: 6px 10px; gap: 6px 10px; }
+  body.phone header .sub, body.phone .help { display: none; }
+  body.phone .controls { display: none; }
+  body.phone header.open .controls { display: flex; flex-wrap: wrap; gap: 8px 12px; width: 100%; }
+  body.phone .work, body.phone .work.nopanel { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  body.phone #panel { position: fixed; left: 0; right: 0; bottom: 0; max-height: 70vh; z-index: 5;
+    border-left: 0; border-top: 1px solid var(--line); box-shadow: 0 -8px 24px rgba(0,0,0,.55); }
+  body.phone .work.nopanel #panel { display: none; }
+  body.phone input, body.phone select, body.phone button { font-size: 16px; }   /* iOS zooms smaller inputs */
+  body.phone .label { font-size: 12px; left: 6px; top: 6px; }
+  body.phone #strip .t img { height: 40px; }
+  #touchbar { display: none; }
+  body.phone #touchbar { display: grid; grid-template-columns: 1fr 1.6fr 1fr 1fr; gap: 8px; padding: 8px 10px 4px; }
+  body.phone #touchbar button { padding: 12px 6px; font-weight: 600; }
+  #tbToggle.reject { background: var(--reject); border-color: var(--reject); color: #1a0505; }
+  #tbToggle.keep { background: var(--keep); border-color: var(--keep); color: #04170b; }
   #hist { width: 100%; height: auto; display: block; cursor: crosshair; touch-action: none; }
   #hist text { fill: var(--muted); font: 10px system-ui, sans-serif; }
   #hist .cur { fill: var(--accent); }
   #hist .curline { stroke: var(--accent); stroke-width: 2; }
   #hist .cut { stroke: var(--reject); stroke-width: 2; stroke-dasharray: 4 3; }
+  #hist .pt { fill: #7fa6cc; }
+  #hist .px { stroke: var(--reject); stroke-width: 1.6; }
+  #hist .ptcur { fill: none; stroke: var(--accent); stroke-width: 2; }
+  .seg { display: inline-flex; }
+  .seg button { border-radius: 0; padding: 4px 9px; }
+  .seg button:first-child { border-radius: 6px 0 0 6px; }
+  .seg button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+  .seg button.on { background: var(--accent); color: #0b0d10; border-color: var(--accent); }
+  #cutlist li button.x { padding: 0 7px; line-height: 18px; margin-left: 6px; }
+  #cutlist li .n { margin-left: auto; }
+  .note { color: var(--accent); }
+  #copyGroups { list-style: none; margin: 8px 0; padding: 0; max-height: 40vh; overflow: auto; }
+  #copyGroups li { padding: 3px 0; }
+  #copyGroups .muted { margin-left: 6px; }
   #hist .axis { stroke: var(--line); }
   .tip { position: fixed; pointer-events: none; background: #0f1317; border: 1px solid var(--line);
     border-radius: 6px; padding: 4px 8px; font-size: 12px; display: none; z-index: 5; }
@@ -117,10 +152,22 @@
     (<span id="nRejM">0</span> by metrics) · <b id="nTot">0</b> frames
   </div>
   <div class="spacer"></div>
+  <button class="phone-only" id="optionsBtn" aria-expanded="false" title="Filter, night, sort, show, layout">Options</button>
+  <div class="controls" id="controls">
   <label>Filter <select id="filter"><option value="">All</option></select></label>
-  <label><input type="checkbox" id="skipRej"> Blink skips rejected</label>
+  <label title="Observing session (night), in date order">Night <select id="night"><option value="">All</option></select></label>
+  <label title="Order of the frames in the strip, the arrows and blink">Sort <select id="sort"></select></label>
+  <label title="Go through only the kept (or rejected) frames: arrows, blink and the strip follow it (K)">Show
+    <select id="show"><option value="all">All frames</option><option value="kept">Kept only</option>
+    <option value="rejected">Rejected only</option></select></label>
   <label id="reviewerWrap">Your name <input id="reviewer" size="12" autocomplete="name"></label>
   <button id="togglePanel" title="Show/hide the subframe selector (M)">Selector</button>
+  <button id="importBtn" title="Load decisions from a file: an earlier review of yours, or a collaborator's">Import…</button>
+  <input type="file" id="importFile" accept=".json,application/json" hidden>
+  <label title="Phone: touch buttons and swipe. Auto picks it on a touch screen up to 900 px wide.">Layout
+    <select id="layout"><option value="auto">Auto</option><option value="phone">Phone</option>
+    <option value="desktop">Computer</option></select></label>
+  </div>
   <button class="primary" id="finish">Download decisions</button>
 </header>
 <div class="work" id="work">
@@ -130,33 +177,49 @@
   </main>
   <aside id="panel" aria-label="Subframe selector">
     <div>
-      <h2>Subframe selector</h2>
+      <h2>Subframe selector <button class="phone-only" id="panelClose" style="float: right">Close</button></h2>
       <div class="muted" id="groupInfo"></div>
     </div>
     <div class="row">
       <select id="metric" aria-label="Metric"></select>
+      <span class="seg" role="group" aria-label="Plot type">
+        <button id="plotBars" class="on" title="Histogram of the group">Bars</button>
+        <button id="plotScatter" title="Every frame in capture order; red x = excluded; click a point to open it">Scatter</button>
+      </span>
     </div>
     <svg id="hist" viewBox="0 0 300 170" role="img" aria-label="Histogram of the selected metric"></svg>
     <div class="thisframe" id="thisFrame"></div>
     <div class="row">
       <label><input type="checkbox" id="cutOn"> <span id="cutDir">Reject above</span></label>
       <input type="number" id="cutValue" step="any" aria-label="Cut value">
-      <button id="suggest" title="Median ± 3 robust sigma">Suggest</button>
+      <button id="suggest" title="Suggested cut for this metric">Suggest</button>
+      <button id="suggestAll" title="Eccentricity &gt; 0.65, stars below median − 1.5σ, FWHM above median + 2σ">Suggest all</button>
     </div>
-    <div class="muted">Click or drag on the plot to place the cut. Cuts apply to this filter/exposure group;
+    <div class="muted" id="plotHelp">Click or drag on the plot to place the cut. Cuts apply to this filter/exposure group;
       press <kbd>X</kbd> on a frame to keep it anyway.</div>
     <div>
-      <h2>Cuts in this group</h2>
+      <div class="row" style="justify-content: space-between">
+        <h2>Cuts in this group</h2>
+        <button id="copyCuts" title="Use this group's thresholds in other filter/exposure groups">Copy cuts to…</button>
+      </div>
       <ul id="cutlist"></ul>
       <div class="muted" id="cutTotal"></div>
+      <div class="note" id="panelNote"></div>
     </div>
   </aside>
 </div>
 <footer>
+  <div id="touchbar" aria-label="Frame actions">
+    <button id="tbPrev" aria-label="Previous frame">‹ Prev</button>
+    <button id="tbToggle" class="reject">Reject</button>
+    <button id="tbPanel">Selector</button>
+    <button id="tbNext" aria-label="Next frame">Next ›</button>
+  </div>
   <div id="strip" role="listbox" aria-label="Frames"></div>
   <div class="help" id="help">
     <kbd>←</kbd>/<kbd>→</kbd> previous/next · <kbd>X</kbd> or <kbd>Del</kbd> reject/keep ·
     <kbd>Space</kbd> play/pause blink · <kbd>+</kbd>/<kbd>−</kbd> blink speed ·
+    <kbd>K</kbd> show all / kept only / rejected only ·
     scroll or click to zoom, drag to pan, <kbd>Z</kbd> zoom in, <kbd>0</kbd>/<kbd>Esc</kbd> fit ·
     <kbd>M</kbd> selector, <kbd>[</kbd>/<kbd>]</kbd> metric · every frame is kept unless you or a cut rejects it ·
     <span id="helpFinish">when you're done, click <b>Download decisions</b> and send the file back.</span>
@@ -172,6 +235,38 @@
     <button class="primary" id="confirmOk">Confirm</button>
   </div>
 </dialog>
+<dialog id="copyDlg">
+  <h2>Copy cuts to other groups</h2>
+  <div class="muted" id="copyWhat"></div>
+  <div class="row" style="margin-top: 8px">
+    <label><input type="radio" name="copyScope" value="metric" checked> <span id="copyScopeMetric">Only this metric's cut</span></label>
+    <label><input type="radio" name="copyScope" value="all"> All cuts in this group</label>
+  </div>
+  <div class="row" style="margin-top: 8px">
+    <button id="copyAll">Select all</button><button id="copyNone">Select none</button>
+  </div>
+  <ul id="copyGroups"></ul>
+  <div class="muted">A copied cut replaces that metric's cut in the group. Frames you rejected or kept by hand keep your choice.</div>
+  <div class="buttons">
+    <button id="copyCancel">Cancel</button>
+    <button class="primary" id="copyOk">Copy</button>
+  </div>
+</dialog>
+<dialog id="importDlg">
+  <h2>Import decisions</h2>
+  <div id="importBody"></div>
+  <div class="row" style="margin-top:10px">
+    <label><input type="radio" name="importMode" value="replace" checked> Replace my decisions on this page</label>
+  </div>
+  <div class="row">
+    <label><input type="radio" name="importMode" value="merge"> Add its rejections and cuts to mine</label>
+  </div>
+  <div class="status muted" id="importStatus"></div>
+  <div class="buttons">
+    <button id="importCancel">Cancel</button>
+    <button class="primary" id="importOk">Import</button>
+  </div>
+</dialog>
 <div class="done" id="done"><div><h2 id="doneTitle">Saved</h2><p class="muted" id="doneText"></p></div></div>
 <script>
 const DATA = /*__DATA__*/null;
@@ -182,8 +277,9 @@ const SPEC = (DATA.metric_spec || []).filter(m => frames.some(f => f.metrics && 
 const SPEC_BY_KEY = Object.fromEntries(SPEC.map(m => [m.key, m]));
 
 const overrides = new Map();   // key -> "keep" | "reject"  (manual decisions, win over cuts)
-let cuts = {};                 // group -> metric -> {on, value}
-let order = frames.map((_, i) => i);   // indices visible under the current filter
+let cuts = {};                 // group -> metric -> {on, value, by}; by: "suggest" when Suggest set it,
+                               // else (by hand, copied, from earlier decisions) "Suggest all" leaves it alone
+let order = frames.map((_, i) => i);   // indices visible under Filter, Night and "Show", in Sort order
 let pos = 0, timer = null, speedMs = 400, dirty = false;
 let metricKey = SPEC.length ? (SPEC.find(m => m.key === "fwhm") || SPEC[0]).key : null;
 
@@ -192,9 +288,44 @@ const view = $("view"), stage = $("stage");
 
 // ---- groups (metrics only compare within a filter + exposure) ----------------
 function fmtExp(v) { const n = parseFloat(v); return isFinite(n) ? n + "s" : ""; }
+
+// ---- nights (observing sessions) ------------------------------------------------
+// The package gives each frame its night (local date 12 h earlier); older packages don't,
+// so fall back to the UTC capture time 12 h earlier.
+function nightOf(f) {
+  if (f.night) return f.night;
+  const t = Date.parse(f.date ? (/[zZ]|[+-]\d\d:?\d\d$/.test(f.date) ? f.date : f.date + "Z") : "");
+  return isFinite(t) ? new Date(t - 12 * 3600e3).toISOString().slice(0, 10) : null;
+}
+const NIGHTS = [...new Set(frames.map(nightOf).filter(Boolean))].sort();   // in date order
+const NIGHT_NO = Object.fromEntries(NIGHTS.map((d, i) => [d, i + 1]));
+function nightLabel(f) { const n = NIGHT_NO[nightOf(f)]; return n ? `Night ${n}` : ""; }
+
+// ---- sorting --------------------------------------------------------------------
+function timeKey(f) { const t = Date.parse(f.date || ""); return isFinite(t) ? t : Infinity; }
+function byTime(a, b) { return timeKey(a) - timeKey(b) || a.name.localeCompare(b.name); }
+function sortFrames(idx) {
+  const how = $("sort").value || "time";
+  if (how === "time") return idx.sort((i, j) => byTime(frames[i], frames[j]));
+  const [key, dir] = how.split(":");
+  const low = (SPEC_BY_KEY[key] || {}).better === "low";
+  const sign = (dir === "best") === low ? 1 : -1;   // best first: ascending when lower is better
+  return idx.sort((i, j) => {
+    const a = metricValue(frames[i], key), b = metricValue(frames[j], key);
+    if (a == null || b == null) return (a == null) - (b == null) || byTime(frames[i], frames[j]);   // unmeasured last
+    return sign * (a - b) || byTime(frames[i], frames[j]);
+  });
+}
 function groupOf(f) { return [f.filter || "no filter", fmtExp(f.exptime)].filter(Boolean).join(" · "); }
 const groups = {};
 frames.forEach((f, i) => { (groups[groupOf(f)] = groups[groupOf(f)] || []).push(i); });
+// filter/exposure groups by exposure, then filter (frames at one exposure sit together)
+function groupOrder(a, b) {
+  const fa = frames[groups[a][0]], fb = frames[groups[b][0]];
+  const ea = parseFloat(fa.exptime), eb = parseFloat(fb.exptime);
+  return (isFinite(ea) ? ea : Infinity) - (isFinite(eb) ? eb : Infinity) || a.localeCompare(b);
+}
+const GROUP_NAMES = Object.keys(groups).sort(groupOrder);
 function metricValue(f, key) { const v = f.metrics ? f.metrics[key] : null; return v == null || !isFinite(v) ? null : +v; }
 
 function fmt(v) {
@@ -222,17 +353,105 @@ function isRejected(f) {
 }
 function rejectedByMetrics(f) { return !overrides.has(f.key) && cutFailures(f).length > 0; }
 
-function load() {
+function load() {   // true if this page had saved decisions in this browser
   try {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
-    if (!saved) return;
+    if (!saved) return false;
     (saved.rejected || []).forEach(k => overrides.set(k, "reject"));   // version-1 storage
     Object.entries(saved.overrides || {}).forEach(([k, v]) => overrides.set(k, v));
     cuts = saved.cuts || {};
     $("reviewer").value = saved.reviewer || "";
     if (saved.metric && SPEC_BY_KEY[saved.metric]) metricKey = saved.metric;
+    return true;
   } catch (e) { /* storage unavailable: start fresh */ }
+  return false;
 }
+
+// ---- importing decisions (an earlier review, a collaborator's) -----------------
+// Frames are matched by file name, not page key: keys differ between pages
+// (older pages used bare names, newer ones registered/... or BLINKED/...), but a
+// registered frame's name is unique (it carries the night) and doesn't change.
+function frameId(key) { return String(key).split("/").pop().replace(/\.[^.]+$/, "").toLowerCase(); }
+const FRAME_BY_ID = new Map(frames.map(f => [frameId(f.key), f]));
+
+function importPlan(data) {
+  if (!data || data.format !== "SkyStack triage decisions") throw new Error("This isn't a SkyStack triage decisions file.");
+  const discarded = (data.discarded || []).map(frameId);
+  const keeps = Object.entries(data.overrides || {}).filter(([, v]) => v === "keep").map(([k]) => frameId(k));
+  const cuts = Object.entries(data.metric_cuts || {}).reduce((n, [, m]) =>
+    n + Object.keys(m).filter(k => SPEC_BY_KEY[k]).length, 0);
+  return {
+    data, discarded, keeps, cuts,
+    matched: discarded.filter(id => FRAME_BY_ID.has(id)).length,
+    unmatched: discarded.filter(id => !FRAME_BY_ID.has(id)).length,
+    notInFile: frames.length - frames.filter(f => discarded.includes(frameId(f.key))).length,
+  };
+}
+
+function applyImport(data, mode) {
+  const plan = importPlan(data);
+  if (mode === "replace") { overrides.clear(); cuts = {}; }
+  for (const [group, m] of Object.entries(data.metric_cuts || {})) {
+    for (const [metric, value] of Object.entries(m)) {
+      if (!SPEC_BY_KEY[metric] || value == null || !isFinite(+value)) continue;
+      cuts[group] = cuts[group] || {};
+      cuts[group][metric] = { on: true, value: +value };
+    }
+  }
+  // the imported outcome holds for its frames whether or not the cuts reproduce it here;
+  // frames it didn't reject follow this page's cuts (new frames may fail them)
+  for (const id of plan.discarded) {
+    const f = FRAME_BY_ID.get(id);
+    if (f && !isRejected(f)) overrides.set(f.key, "reject");
+  }
+  for (const id of plan.keeps) {
+    const f = FRAME_BY_ID.get(id);
+    if (f && isRejected(f)) overrides.set(f.key, "keep");
+  }
+  save(); render();
+  return plan;
+}
+
+function describeImport(plan) {
+  const d = plan.data;
+  const who = [d.reviewer && `by ${d.reviewer}`, d.created_utc && `on ${String(d.created_utc).slice(0, 10)}`,
+               d.session_id && `(page ${d.session_id}${d.session_id === DATA.session_id ? ", this page" : ""})`]
+    .filter(Boolean).join(" ");
+  return [`Decisions ${who}: ${plan.discarded.length} rejected frame(s), ${plan.cuts} cut(s).`,
+          `${plan.matched} of those rejections match frames on this page` +
+            (plan.unmatched ? `; ${plan.unmatched} are frames that aren't on this page (ignored)` : "") + ".",
+          plan.cuts ? "Cuts apply per filter/exposure group here too, so frames new since then may fail them." : ""]
+    .filter(Boolean);
+}
+
+let pendingImport = null;
+$("importBtn") && $("importBtn").addEventListener("click", () => $("importFile").click());
+$("importFile") && $("importFile").addEventListener("change", async () => {
+  const file = $("importFile").files[0];
+  $("importFile").value = "";
+  if (!file) return;
+  const body = $("importBody"); body.innerHTML = ""; $("importStatus").textContent = "";
+  try {
+    const text = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(file);
+    });
+    const data = JSON.parse(text);
+    const plan = importPlan(data);
+    pendingImport = data;
+    describeImport(plan).forEach(line => { const p = document.createElement("p"); p.textContent = line; body.appendChild(p); });
+    $("importOk").disabled = false;
+  } catch (e) {
+    pendingImport = null;
+    const p = document.createElement("p"); p.className = "fail"; p.style.color = "var(--reject)";
+    p.textContent = `${file.name}: ${e.message || e}`; body.appendChild(p);
+    $("importOk").disabled = true;
+  }
+  if (timer) play();
+  $("importDlg").showModal();
+});
 function save() {
   dirty = true;
   try {
@@ -258,7 +477,11 @@ function buildStrip() {
 }
 
 function render() {
-  if (!order.length) { view.removeAttribute("src"); $("label").textContent = "No frames in this filter"; renderPanel(); return; }
+  if (!order.length) {
+    view.removeAttribute("src");
+    $("label").textContent = showMode() === "all" ? "No frames in this filter" : `No ${showMode()} frames in this filter`;
+    renderPanel(); return;
+  }
   const f = frames[order[pos]];
   const isRej = isRejected(f), fails = cutFailures(f), o = overrides.get(f.key);
   if (f.img) {
@@ -269,9 +492,10 @@ function render() {
   else { view.removeAttribute("src"); view.alt = "Preview failed: " + (f.error || ""); }
   stage.classList.toggle("rejected", isRej);
   $("label").innerHTML = "";
-  const meta = [f.filter, fmtExp(f.exptime), f.date ? f.date.replace("T", " ").slice(0, 19) : "",
+  const meta = [f.filter, fmtExp(f.exptime), nightLabel(f), f.date ? f.date.replace("T", " ").slice(0, 19) : "",
                 zoomLabel()].filter(Boolean).join(" · ");
-  $("label").append(`${pos + 1} / ${order.length}  ${f.name}  ${meta ? "· " + meta : ""}`);
+  const of = showMode() === "all" ? "" : " " + showMode();
+  $("label").append(`${pos + 1} / ${order.length}${of}  ${f.name}  ${meta ? "· " + meta : ""}`);
   const st = document.createElement("span");
   st.className = "state " + (isRej ? "r" : "k"); st.textContent = isRej ? "REJECTED" : "KEEP";
   $("label").appendChild(st);
@@ -288,6 +512,9 @@ function render() {
   });
   const cur = document.querySelector("#strip .t.cur");
   if (cur) cur.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const tb = $("tbToggle");
+  tb.textContent = isRej ? "Keep" : "Reject";
+  tb.className = isRej ? "keep" : "reject";
   const nRej = frames.filter(isRejected).length;
   $("nRej").textContent = nRej;
   $("nRejM").textContent = frames.filter(rejectedByMetrics).length;
@@ -295,22 +522,41 @@ function render() {
   renderPanel();
 }
 
+function showMode() { return $("show").value; }
+// Does a frame belong in the current "Show" pass? (decided live: a frame rejected during a
+// kept-only pass stays in the strip with its stamp, so it can be undone, but is skipped next time)
+function shown(f) { const m = showMode(); return m === "all" || (m === "kept") === !isRejected(f); }
 function go(p) { if (!order.length) return; pos = (p + order.length) % order.length; render(); }
 function step(dir) {
-  // while blinking with "skip rejected", jump over rejected frames (unless all are rejected)
-  if (!$("skipRej").checked || !order.length) return go(pos + dir);
+  // arrows and blink move to the next frame that still belongs in the pass (any, if none does)
+  if (!order.length) return;
   for (let n = 1; n <= order.length; n++) {
-    const p = (pos + dir * n + order.length * n) % order.length;
-    if (!isRejected(frames[order[p]])) return go(p);
+    const p = ((pos + dir * n) % order.length + order.length) % order.length;
+    if (shown(frames[order[p]])) return go(p);
   }
   go(pos + dir);
+}
+function edge(dir) {   // Home / End: the first / last frame in the pass
+  const ps = order.map((_, p) => p).filter(p => shown(frames[order[p]]));
+  if (ps.length) go(dir < 0 ? ps[0] : ps[ps.length - 1]);
+}
+function cycleShow() {
+  const modes = ["all", "kept", "rejected"];
+  $("show").value = modes[(modes.indexOf(showMode()) + 1) % modes.length];
+  applyFilter();
 }
 function toggle() {
   if (!order.length) return;
   const f = frames[order[pos]];
-  const want = isRejected(f) ? "keep" : "reject";
-  const byCuts = cutFailures(f).length > 0 ? "reject" : "keep";
-  want === byCuts ? overrides.delete(f.key) : overrides.set(f.key, want);
+  if (isRejected(f)) {
+    // keep it, and remember that you did, so a cut added or tightened later (Suggest all,
+    // Copy cuts) never rejects it again
+    overrides.set(f.key, "keep");
+  } else {
+    // a rejection by hand is always recorded, even if a cut rejects the frame too, so
+    // removing or loosening that cut later never brings it back
+    overrides.set(f.key, "reject");
+  }
   save(); render();
 }
 function play() {
@@ -320,27 +566,130 @@ function play() {
 function setSpeed(ms) { speedMs = Math.max(60, Math.min(3000, ms)); if (timer) { clearInterval(timer); timer = null; play(); } }
 
 function applyFilter() {
-  const v = $("filter").value;
-  order = frames.map((f, i) => i).filter(i => !v || String(frames[i].filter) === v);
-  pos = 0; unzoom(); buildStrip(); render();
+  const v = $("filter").value, night = $("night").value;
+  const current = order.length ? order[pos] : -1;
+  order = sortFrames(frames.map((f, i) => i).filter(i =>
+    (!v || groupOf(frames[i]) === v) && (!night || nightOf(frames[i]) === night) && shown(frames[i])));
+  const keep = order.indexOf(current);   // stay on the frame you were looking at when it's still there
+  pos = keep >= 0 ? keep : 0; unzoom(); buildStrip(); render();
+}
+// "Night 2" in the list; the selected one also shows its date, "Night 2 · 2026-10-24"
+function labelNights() {
+  [...$("night").options].forEach(o => {
+    if (o.value) o.textContent = `Night ${NIGHT_NO[o.value]}` + (o.selected ? ` · ${o.value}` : "");
+  });
 }
 
 // ---- subframe selector panel -------------------------------------------------
 const H = { w: 300, h: 170, l: 30, r: 8, t: 8, b: 26 };   // svg geometry (viewBox units)
 let histModel = null;   // what the current plot shows, for hit-testing
 
-function robustSuggest(values, better) {
+function robustSuggest(values, better, k = 3) {
   const v = values.slice().sort((a, b) => a - b);
   if (!v.length) return null;
   const med = v[Math.floor(v.length / 2)];
   const dev = v.map(x => Math.abs(x - med)).sort((a, b) => a - b);
   const sigma = 1.4826 * dev[Math.floor(dev.length / 2)];
-  return better === "low" ? med + 3 * sigma : med - 3 * sigma;
+  return better === "low" ? med + k * sigma : med - k * sigma;
 }
+// Suggested cuts (sigma = robust sigma, 1.4826 x MAD, within the filter/exposure group):
+// eccentricity < 0.65, StarsSigma > -1.5, FWHMSigma < 2; anything else median +/- 3 sigma.
+const SUGGEST_RULES = {
+  eccentricity: { fixed: 0.65, text: "Eccentricity above 0.65" },
+  stars: { sigma: 1.5, text: "Star count below median − 1.5σ" },
+  fwhm: { sigma: 2, text: "FWHM above median + 2σ" },
+};
+const SUGGEST_ALL = ["eccentricity", "stars", "fwhm"];
+function suggestFor(group, key) {
+  const rule = SUGGEST_RULES[key] || { sigma: 3 };
+  if (rule.fixed != null) return rule.fixed;
+  const vals = groups[group].map(i => metricValue(frames[i], key)).filter(v => v != null);
+  return robustSuggest(vals, SPEC_BY_KEY[key].better, rule.sigma);
+}
+function suggestTitle(key) {
+  const r = SUGGEST_RULES[key];
+  return r ? `Suggest: reject ${r.text.charAt(0).toLowerCase()}${r.text.slice(1)}` : "Suggest: median ± 3 robust sigma";
+}
+const PLOT_KEY = "skystack-triage-plot";
+let plotMode = (() => { try { return localStorage.getItem(PLOT_KEY) === "scatter" ? "scatter" : "bars"; } catch (e) { return "bars"; } })();
+function setPlotMode(m) {
+  plotMode = m;
+  try { localStorage.setItem(PLOT_KEY, m); } catch (e) { /* per tab only */ }
+  $("plotBars").classList.toggle("on", m === "bars");
+  $("plotScatter").classList.toggle("on", m === "scatter");
+  render();
+}
+function note(text) { $("panelNote").textContent = text || ""; }
+function cutText(key, c) { const low = SPEC_BY_KEY[key].better === "low"; return `${SPEC_BY_KEY[key].label} ${low ? ">" : "<"} ${fmt(c.value)}`; }
+function activeCuts(group) {
+  return Object.entries(cuts[group] || {}).filter(([k, c]) => c.on && c.value != null && SPEC_BY_KEY[k]);
+}
+
+// Undo one threshold: the frames only it was rejecting come back; frames you rejected by
+// hand stay rejected (their override wins whatever the cuts say).
+function removeCut(group, key) {
+  const members = groups[group].map(i => frames[i]);
+  const c = (cuts[group] || {})[key];
+  if (!c) return;
+  const text = cutText(key, c);
+  const before = new Set(members.filter(isRejected).map(m => m.key));
+  delete cuts[group][key];
+  const back = members.filter(m => before.has(m.key) && !isRejected(m)).length;
+  const low = SPEC_BY_KEY[key].better === "low";
+  const byHand = members.filter(m => {
+    const v = metricValue(m, key);
+    return overrides.get(m.key) === "reject" && v != null && (low ? v > c.value : v < c.value);
+  }).length;
+  save(); render();
+  note(`Removed ${text}: ${back} frame${back === 1 ? "" : "s"} re-accepted` +
+       (byHand ? `; ${byHand} you rejected by hand stay${byHand === 1 ? "s" : ""} rejected.` : "."));
+}
+
+// Copy this group's cut(s) to other filter/exposure groups
+function openCopy() {
+  if (!order.length) return;
+  const group = groupOf(frames[order[pos]]);
+  const src = activeCuts(group);
+  if (!src.length) { note("No cuts in this group to copy yet."); return; }
+  const thisMetric = src.find(([k]) => k === metricKey);
+  $("copyScopeMetric").textContent = thisMetric ? `Only ${cutText(...thisMetric)}` : "Only this metric's cut (none set)";
+  document.querySelector('input[name=copyScope][value=metric]').disabled = !thisMetric;
+  document.querySelector(`input[name=copyScope][value=${thisMetric ? "metric" : "all"}]`).checked = true;
+  $("copyWhat").textContent = `From ${group}: ${src.map(([k, c]) => cutText(k, c)).join(", ")}`;
+  const list = $("copyGroups"); list.innerHTML = "";
+  GROUP_NAMES.filter(g => g !== group).forEach(g => {
+    const li = document.createElement("li");
+    const lab = document.createElement("label");
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.value = g;
+    lab.append(cb, ` ${g} (${groups[g].length} frames)`);
+    const has = activeCuts(g);
+    const extra = document.createElement("span"); extra.className = "muted";
+    extra.textContent = has.length ? "has: " + has.map(([k, c]) => cutText(k, c)).join(", ") : "no cuts";
+    li.append(lab, extra); list.appendChild(li);
+  });
+  if (!list.children.length) { note("There are no other groups to copy to."); return; }
+  $("copyDlg").dataset.group = group;
+  $("copyDlg").showModal();
+}
+function doCopy() {
+  const group = $("copyDlg").dataset.group;
+  const scope = document.querySelector("input[name=copyScope]:checked").value;
+  const src = activeCuts(group).filter(([k]) => scope === "all" || k === metricKey);
+  const targets = [...$("copyGroups").querySelectorAll("input:checked")].map(cb => cb.value);
+  if (!targets.length || !src.length) { $("copyDlg").close(); return; }
+  const affected = targets.flatMap(g => groups[g].map(i => frames[i]));
+  const before = affected.filter(isRejected).length;
+  targets.forEach(g => { cuts[g] = cuts[g] || {}; src.forEach(([k, c]) => { cuts[g][k] = { on: true, value: c.value }; }); });
+  const after = affected.filter(isRejected).length;
+  $("copyDlg").close(); save(); render();
+  note(`Copied ${src.length} cut${src.length === 1 ? "" : "s"} to ${targets.length} group${targets.length === 1 ? "" : "s"}: ` +
+       `${after - before >= 0 ? after - before + " more" : before - after + " fewer"} frames rejected there.`);
+}
+
 function currentCut(group) { return ((cuts[group] || {})[metricKey]) || { on: false, value: null }; }
-function setCut(group, patch) {
+function setCut(group, patch) {   // a change by hand unless the patch says otherwise
   cuts[group] = cuts[group] || {};
-  cuts[group][metricKey] = { ...currentCut(group), ...patch };
+  cuts[group][metricKey] = { ...currentCut(group), by: "hand", ...patch };
   save(); render();
 }
 
@@ -355,16 +704,23 @@ function renderPanel() {
 
   const cut = currentCut(group);
   $("cutDir").textContent = spec.better === "low" ? "Reject above" : "Reject below";
+  $("suggest").title = suggestTitle(metricKey);
   $("cutOn").checked = !!cut.on;
   if (document.activeElement !== $("cutValue")) $("cutValue").value = cut.value == null ? "" : +fmt(cut.value);
 
-  drawHistogram(vals, metricValue(f, metricKey), cut, spec);
+  if (plotMode === "scatter") drawScatter(members, f, cut, spec);
+  else drawHistogram(vals, metricValue(f, metricKey), cut, spec);
+  $("plotHelp").innerHTML = plotMode === "scatter"
+    ? "Drag up/down on the plot to place the cut; click a point to open that frame. Red x = excluded (by a cut or by you). " +
+      "Cuts apply to this filter/exposure group; press <kbd>X</kbd> on a frame to keep it anyway."
+    : "Click or drag on the plot to place the cut. Cuts apply to this filter/exposure group; " +
+      "press <kbd>X</kbd> on a frame to keep it anyway.";
 
   const v = metricValue(f, metricKey), fails = cutFailures(f);
   const tf = $("thisFrame"); tf.innerHTML = "";
   if (v == null) tf.textContent = "This frame wasn't measured.";
   else {
-    const bin = histModel && histModel.binOf(v);
+    const bin = histModel && histModel.binOf && histModel.binOf(v);
     tf.append(`This frame: ${spec.label} ${fmt(v)}`);
     if (bin) tf.append(` · bin ${fmt(bin.lo)}–${fmt(bin.hi)} (${bin.n} frames)`);
     const s = document.createElement("div");
@@ -383,9 +739,12 @@ function renderPanel() {
     const n = members.filter(m => { const x = metricValue(m, k); return x != null && (low ? x > c.value : x < c.value); }).length;
     const li = document.createElement("li");
     li.className = k === metricKey ? "sel" : "";
-    li.innerHTML = `<span></span><span></span>`;
-    li.children[0].textContent = `${SPEC_BY_KEY[k].label} ${low ? ">" : "<"} ${fmt(c.value)}`;
-    li.children[1].textContent = `${n} frames`;
+    const label = document.createElement("span"); label.textContent = cutText(k, c);
+    const count = document.createElement("span"); count.className = "n"; count.textContent = `${n} frames`;
+    const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
+    x.title = "Remove this cut: the frames it rejected come back (not the ones you rejected by hand)";
+    x.onclick = e => { e.stopPropagation(); removeCut(group, k); };
+    li.append(label, count, x);
     li.onclick = () => { metricKey = k; $("metric").value = k; save(); render(); };
     list.appendChild(li);
   }
@@ -452,49 +811,157 @@ function drawHistogram(vals, curVal, cut, spec) {
   }
 }
 
+// Scatter: every frame of the group in capture order (x) against the metric (y); kept frames
+// as dots, excluded ones (by a cut or by you) as red x, the threshold as a dashed line.
+function drawScatter(members, curFrame, cut, spec) {
+  const svg = $("hist"), NS = "http://www.w3.org/2000/svg";
+  svg.innerHTML = "";
+  const el = (name, attrs, text) => {
+    const e = document.createElementNS(NS, name);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (text != null) e.textContent = text;
+    svg.appendChild(e); return e;
+  };
+  const pts = members.filter(m => metricValue(m, metricKey) != null)
+    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || a.name.localeCompare(b.name));
+  if (!pts.length) { histModel = null; el("text", { x: H.w / 2, y: H.h / 2, "text-anchor": "middle" }, "No measurements"); return; }
+  const vals = pts.map(m => metricValue(m, metricKey));
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi === lo) { lo -= 0.5; hi += 0.5; }
+  const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const pw = H.w - H.l - H.r, ph = H.h - H.t - H.b;
+  const x = i => H.l + (pts.length === 1 ? pw / 2 : (i / (pts.length - 1)) * pw);
+  const y = v => H.t + ph - (v - lo) / (hi - lo) * ph;
+  const xy = pts.map((m, i) => ({ m, px: x(i), py: y(metricValue(m, metricKey)) }));
+  histModel = {
+    kind: "scatter",
+    valueAt: py => lo + (H.t + ph - py) / ph * (hi - lo),
+    pointAt: (sx, sy) => {
+      let best = null, bd = 36;   // within 6 viewBox units
+      xy.forEach(p => { const d = (p.px - sx) ** 2 + (p.py - sy) ** 2; if (d < bd) { bd = d; best = p; } });
+      return best;
+    },
+  };
+
+  [lo + (hi - lo) * 0.5, hi].forEach(v => el("line", { x1: H.l, x2: H.w - H.r, y1: y(v), y2: y(v), stroke: "var(--grid)" }));
+  el("line", { x1: H.l, x2: H.w - H.r, y1: H.t + ph, y2: H.t + ph, class: "axis" });
+  el("text", { x: H.l - 4, y: y(hi) + 3, "text-anchor": "end" }, fmt(hi));
+  el("text", { x: H.l - 4, y: H.t + ph + 3, "text-anchor": "end" }, fmt(lo));
+  el("text", { x: H.l, y: H.h - 8, "text-anchor": "start" }, "first");
+  el("text", { x: H.w - H.r, y: H.h - 8, "text-anchor": "end" }, "last");
+  el("text", { x: (H.l + H.w - H.r) / 2, y: H.h - 8, "text-anchor": "middle" }, `${spec.label} · capture order`);
+
+  if (cut.on && cut.value != null) {
+    if (cut.value >= lo && cut.value <= hi) el("line", { x1: H.l, x2: H.w - H.r, y1: y(cut.value), y2: y(cut.value), class: "cut" });
+    else el("text", { x: H.w - H.r - 2, y: cut.value > hi ? H.t + 10 : H.t + ph - 4, "text-anchor": "end" },
+            `cut ${fmt(cut.value)} off-scale`);
+  }
+  const r = 2.6;
+  xy.forEach(p => {
+    if (isRejected(p.m)) {
+      el("line", { x1: p.px - r, y1: p.py - r, x2: p.px + r, y2: p.py + r, class: "px" });
+      el("line", { x1: p.px - r, y1: p.py + r, x2: p.px + r, y2: p.py - r, class: "px" });
+    } else el("circle", { cx: p.px, cy: p.py, r: 1.9, class: "pt" });
+    if (p.m === curFrame) el("circle", { cx: p.px, cy: p.py, r: 5, class: "ptcur" });
+  });
+}
+
 function svgX(e) {
   const r = $("hist").getBoundingClientRect();
   return (e.clientX - r.left) / r.width * H.w;
 }
+function svgY(e) {
+  const r = $("hist").getBoundingClientRect();
+  return (e.clientY - r.top) / r.height * H.h;
+}
 let histDrag = false;
 function cutFromPointer(e) {
   if (!histModel || !order.length) return;
-  const v = histModel.valueAt(Math.max(H.l, Math.min(H.w - H.r, svgX(e))));
+  const v = histModel.kind === "scatter"
+    ? histModel.valueAt(Math.max(H.t, Math.min(H.h - H.b, svgY(e))))
+    : histModel.valueAt(Math.max(H.l, Math.min(H.w - H.r, svgX(e))));
   setCut(groupOf(frames[order[pos]]), { on: true, value: +fmt(v) });
 }
-$("hist").addEventListener("pointerdown", e => { histDrag = true; $("hist").setPointerCapture(e.pointerId); cutFromPointer(e); });
+function openFrame(f) {
+  const p = order.indexOf(frames.indexOf(f));
+  if (p >= 0) { note(""); go(p); } else note(`${f.name} is hidden by the Filter / Show selection.`);
+}
+$("hist").addEventListener("pointerdown", e => {
+  if (histModel && histModel.kind === "scatter") {   // a click on a point opens that frame
+    const hit = histModel.pointAt(svgX(e), svgY(e));
+    if (hit) return openFrame(hit.m);
+  }
+  histDrag = true; $("hist").setPointerCapture(e.pointerId); cutFromPointer(e);
+});
 $("hist").addEventListener("pointermove", e => {
   if (histDrag) return cutFromPointer(e);
   const tip = $("tip");
   if (!histModel) { tip.style.display = "none"; return; }
-  const v = histModel.valueAt(svgX(e));
-  const b = histModel.bins.find(b => v >= b.lo && v < b.hi);
-  if (!b) { tip.style.display = "none"; return; }
-  tip.textContent = `${fmt(b.lo)}–${fmt(b.hi)}: ${b.n} frames`;
+  if (histModel.kind === "scatter") {
+    const hit = histModel.pointAt(svgX(e), svgY(e));
+    if (!hit) { tip.style.display = "none"; return; }
+    tip.textContent = `${hit.m.name}: ${fmt(metricValue(hit.m, metricKey))} · ${isRejected(hit.m) ? "excluded" : "kept"}`;
+  } else {
+    const v = histModel.valueAt(svgX(e));
+    const b = histModel.bins.find(b => v >= b.lo && v < b.hi);
+    if (!b) { tip.style.display = "none"; return; }
+    tip.textContent = `${fmt(b.lo)}–${fmt(b.hi)}: ${b.n} frames`;
+  }
   tip.style.display = "block"; tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY - 28) + "px";
 });
 $("hist").addEventListener("pointerup", () => { histDrag = false; });
 $("hist").addEventListener("pointerleave", () => { if (!histDrag) $("tip").style.display = "none"; });
 
 $("metric").addEventListener("change", () => { metricKey = $("metric").value; save(); render(); });
+$("plotBars").addEventListener("click", () => setPlotMode("bars"));
+$("plotScatter").addEventListener("click", () => setPlotMode("scatter"));
+$("plotBars").classList.toggle("on", plotMode === "bars");      // remembered from last time
+$("plotScatter").classList.toggle("on", plotMode === "scatter");
+$("copyCuts").addEventListener("click", openCopy);
+$("copyOk").addEventListener("click", doCopy);
+$("copyCancel").addEventListener("click", () => $("copyDlg").close());
+$("copyAll").addEventListener("click", () => $("copyGroups").querySelectorAll("input").forEach(cb => { cb.checked = true; }));
+$("copyNone").addEventListener("click", () => $("copyGroups").querySelectorAll("input").forEach(cb => { cb.checked = false; }));
 $("cutOn").addEventListener("change", () => {
   const group = groupOf(frames[order[pos]]), cut = currentCut(group);
   let value = cut.value;
-  if (value == null) {
-    const vals = groups[group].map(i => metricValue(frames[i], metricKey)).filter(v => v != null);
-    value = robustSuggest(vals, SPEC_BY_KEY[metricKey].better);
-  }
+  if (value == null) value = suggestFor(group, metricKey);
   setCut(group, { on: $("cutOn").checked, value: value == null ? null : +fmt(value) });
 });
 $("cutValue").addEventListener("change", () => {
   const v = parseFloat($("cutValue").value);
   setCut(groupOf(frames[order[pos]]), isFinite(v) ? { on: true, value: v } : { on: false });
+  $("cutValue").blur();   // so the arrow keys and X work on the frames again straight away
 });
 $("suggest").addEventListener("click", () => {
   const group = groupOf(frames[order[pos]]);
-  const vals = groups[group].map(i => metricValue(frames[i], metricKey)).filter(v => v != null);
-  const s = robustSuggest(vals, SPEC_BY_KEY[metricKey].better);
-  if (s != null) setCut(group, { on: true, value: +fmt(s) });
+  const s = suggestFor(group, metricKey);
+  if (s != null) setCut(group, { on: true, value: +fmt(s), by: "suggest" });
+});
+// The three suggested cuts at once, for this filter/exposure group (Copy cuts to... for the others).
+// Never overrides your own choices: a cut you set, moved or turned off by hand stays as it is
+// (only cuts Suggest made are updated), and frames you kept or rejected by hand stay so.
+$("suggestAll").addEventListener("click", () => {
+  const group = groupOf(frames[order[pos]]);
+  const members = groups[group].map(i => frames[i]);
+  const before = members.filter(isRejected).length;
+  cuts[group] = cuts[group] || {};
+  const set = [], yours = [];
+  SUGGEST_ALL.filter(k => SPEC_BY_KEY[k]).forEach(k => {
+    const own = cuts[group][k];
+    if (own && own.by !== "suggest") { yours.push(SPEC_BY_KEY[k].label); return; }
+    const s = suggestFor(group, k);
+    if (s != null) { cuts[group][k] = { on: true, value: +fmt(s), by: "suggest" }; set.push(cutText(k, cuts[group][k])); }
+  });
+  save(); render();
+  const after = members.filter(isRejected).length;
+  const byHand = members.filter(m => overrides.has(m.key)).length;
+  const kept = yours.length ? ` Your own ${yours.join(", ")} cut${yours.length > 1 ? "s were" : " was"} left as set.` : "";
+  const hand = byHand ? ` ${byHand} frame${byHand > 1 ? "s" : ""} you kept or rejected by hand stay${byHand > 1 ? "" : "s"} that way.` : "";
+  note(set.length ? `Rejecting ${set.join(", ")}: ${after} of ${members.length} frames rejected in this group ` +
+                    `(${after - before >= 0 ? after - before + " more" : before - after + " fewer"} than before).` + kept + hand
+                  : yours.length ? `Nothing changed: you've set the ${yours.join(", ")} cut${yours.length > 1 ? "s" : ""} yourself.`
+                  : "No eccentricity, star or FWHM measurements in this group.");
 });
 function cycleMetric(dir) {
   if (!SPEC.length) return;
@@ -563,6 +1030,11 @@ stage.addEventListener("pointermove", e => {
 });
 stage.addEventListener("pointerup", e => {
   if (!drag) return;
+  const sx = e.clientX - drag.x0, sy = e.clientY - drag.y0;
+  if (!zoom && drag.moved && Math.abs(sx) > 50 && Math.abs(sx) > 1.5 * Math.abs(sy)) {   // a swipe
+    drag = null; stage.classList.remove("panning");
+    return step(sx < 0 ? 1 : -1);
+  }
   const wasClick = !drag.moved;
   drag = null; stage.classList.remove("panning");
   // with pointer capture the event targets the stage, so hit-test the image itself
@@ -575,12 +1047,14 @@ stage.addEventListener("pointercancel", () => { drag = null; stage.classList.rem
 window.addEventListener("resize", () => { if (!zoom) applyZoom(); });
 
 document.addEventListener("keydown", e => {
-  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || $("confirm").open) return;
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || $("confirm").open || $("importDlg").open
+      || $("copyDlg").open) return;
   switch (e.key) {
-    case "ArrowRight": case "d": go(pos + 1); break;
-    case "ArrowLeft": case "a": go(pos - 1); break;
-    case "Home": go(0); break;
-    case "End": go(order.length - 1); break;
+    case "ArrowRight": case "d": step(1); break;
+    case "ArrowLeft": case "a": step(-1); break;
+    case "Home": edge(-1); break;
+    case "End": edge(1); break;
+    case "k": case "K": cycleShow(); break;
     case "x": case "X": case "Delete": case "Backspace": toggle(); break;
     case " ": play(); break;
     case "+": case "=": setSpeed(speedMs * 0.7); break;
@@ -622,16 +1096,16 @@ function decisions() {
 function summaryTable() {
   const by = {};
   frames.forEach(f => {
-    const k = f.filter || "no filter";
+    const k = groupOf(f);
     const s = by[k] = by[k] || { total: 0, kept: 0, manual: 0, metric: 0 };
     s.total++;
     if (!isRejected(f)) s.kept++; else if (rejectedByMetrics(f)) s.metric++; else s.manual++;
   });
   const t = document.createElement("table");
-  t.innerHTML = "<thead><tr><th>Filter</th><th>Selected</th><th>Rejected by you</th><th>Rejected by cuts</th><th>Total</th></tr></thead><tbody></tbody>";
+  t.innerHTML = "<thead><tr><th>Filter · exposure</th><th>Selected</th><th>Rejected by you</th><th>Rejected by cuts</th><th>Total</th></tr></thead><tbody></tbody>";
   const tb = t.querySelector("tbody");
   const tot = { total: 0, kept: 0, manual: 0, metric: 0 };
-  Object.keys(by).sort().forEach(k => {
+  GROUP_NAMES.filter(k => by[k]).forEach(k => {
     const s = by[k]; Object.keys(tot).forEach(x => tot[x] += s[x]);
     const tr = document.createElement("tr");
     [k, s.kept, s.manual, s.metric, s.total].forEach(v => { const td = document.createElement("td"); td.textContent = v; tr.appendChild(td); });
@@ -688,30 +1162,92 @@ async function confirmFinish() {
   }
 }
 $("finish").addEventListener("click", openConfirm);
+$("importCancel").addEventListener("click", () => $("importDlg").close());
+$("importOk").addEventListener("click", () => {
+  if (!pendingImport) return;
+  const mode = document.querySelector('input[name="importMode"]:checked').value;
+  const plan = applyImport(pendingImport, mode);
+  pendingImport = null;
+  $("importDlg").close();
+  $("subtitle").textContent += ` · imported ${plan.matched} rejection(s)`;
+});
 $("confirmCancel").addEventListener("click", () => $("confirm").close());
 $("confirmOk").addEventListener("click", confirmFinish);
 $("reviewer").addEventListener("input", save);
 $("filter").addEventListener("change", applyFilter);
+
+// ---- layout: phone (touch bar, swipe, options and selector on demand) or computer ----
+const LAYOUT_KEY = "skystack-triage-layout";
+const PHONE_QUERY = matchMedia("(pointer: coarse) and (max-width: 900px)");
+function applyLayout() {
+  const choice = $("layout").value;
+  const phone = choice === "phone" || (choice === "auto" && PHONE_QUERY.matches);
+  const was = document.body.classList.contains("phone");
+  document.body.classList.toggle("phone", phone);
+  if (phone && !was) $("work").classList.add("nopanel");   // the selector opens on demand
+  if (!zoom) applyZoom();
+}
+$("layout").addEventListener("change", e => {
+  try { localStorage.setItem(LAYOUT_KEY, e.target.value); } catch (err) { /* this tab only */ }
+  applyLayout(); e.target.blur();
+});
+PHONE_QUERY.addEventListener("change", applyLayout);
+$("optionsBtn").addEventListener("click", () => {
+  const open = document.querySelector("header").classList.toggle("open");
+  $("optionsBtn").setAttribute("aria-expanded", open);
+  if (!zoom) applyZoom();
+});
+$("tbPrev").addEventListener("click", () => step(-1));
+$("tbNext").addEventListener("click", () => step(1));
+$("tbToggle").addEventListener("click", () => toggle());
+$("tbPanel").addEventListener("click", togglePanel);
+$("panelClose").addEventListener("click", togglePanel);
+(() => {   // ?layout=phone|desktop|auto in the link wins, then this browser's last choice
+  let v = new URLSearchParams(location.search).get("layout");
+  if (!v) { try { v = localStorage.getItem(LAYOUT_KEY); } catch (e) { v = null; } }
+  if (["auto", "phone", "desktop"].includes(v)) $("layout").value = v;
+  applyLayout();
+})();
+$("night").addEventListener("change", e => { labelNights(); applyFilter(); e.target.blur(); });
+$("sort").addEventListener("change", e => {
+  try { localStorage.setItem("skystack-triage-sort", e.target.value); } catch (err) { /* this tab only */ }
+  applyFilter(); e.target.blur();
+});
+$("show").addEventListener("change", e => { applyFilter(); e.target.blur(); });   // blur: arrows go back to the frames
 window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
 // ---- init ----------------------------------------------------------------------
 $("title").textContent = DATA.target;
 $("subtitle").textContent = [DATA.session_label, "package " + DATA.session_id].filter(Boolean).join(" · ");
 $("nTot").textContent = frames.length;
-[...new Set(frames.map(f => f.filter).filter(v => v != null))].sort().forEach(v => {
-  const o = document.createElement("option"); o.value = String(v); o.textContent = v; $("filter").appendChild(o);
+GROUP_NAMES.forEach(v => {   // one entry per filter and exposure
+  const o = document.createElement("option"); o.value = v; o.textContent = v; $("filter").appendChild(o);
 });
 SPEC.forEach(m => { const o = document.createElement("option"); o.value = m.key; o.textContent = m.label; $("metric").appendChild(o); });
+NIGHTS.forEach(d => { const o = document.createElement("option"); o.value = d; $("night").appendChild(o); });
+labelNights();
+if (NIGHTS.length < 2) $("night").closest("label").style.display = "none";   // one night: nothing to choose
+[["time", "Capture time"],
+ ...SPEC.flatMap(m => [[`${m.key}:best`, `${m.label}, best first`], [`${m.key}:worst`, `${m.label}, worst first`]])
+].forEach(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; $("sort").appendChild(o); });
+try { const s = localStorage.getItem("skystack-triage-sort"); if (s && [...$("sort").options].some(o => o.value === s)) $("sort").value = s; }
+catch (e) { /* default: capture time */ }
 if (LOCAL) {
   $("finish").textContent = "Finish review";
   $("reviewerWrap").style.display = "none";
   $("helpFinish").innerHTML = "when you're done, click <b>Finish review</b> to continue the pipeline.";
 }
-load();
+const hadSaved = load();
+if (DATA.preload && !hadSaved) {   // the dashboard opened this review from earlier decisions
+  try {
+    const plan = applyImport(DATA.preload, "replace");
+    dirty = false;
+    $("subtitle").textContent += ` · started from ${DATA.preload.reviewer || "earlier"} decisions (${plan.matched} rejection(s))`;
+  } catch (e) { console.warn("Couldn't apply the starting decisions:", e); }
+}
 if (metricKey) $("metric").value = metricKey;
 if (!SPEC.length) $("work").classList.add("nopanel");
-buildStrip();
-render();
+applyFilter();   // builds the strip in Sort order (capture time by default)
 </script>
 </body>
 </html>

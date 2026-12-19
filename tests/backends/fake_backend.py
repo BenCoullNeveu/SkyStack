@@ -18,6 +18,7 @@ from astropy.io import fits
 class FakeBackend:
     def __init__(self):
         self.started = False
+        self.integrations = []
         self.start_calls = 0
         self.stop_calls = 0
 
@@ -78,6 +79,8 @@ class FakeBackend:
         for light in lights:
             out = output_dir / f"{Path(light).stem}{postfix}{Path(light).suffix}"
             shutil.copy2(light, out)
+            if params.get("drizzle_data"):
+                out.with_suffix(".xdrz").write_text(f"drizzle data for {Path(light).name}")
             outputs[Path(light)] = out
         return outputs
 
@@ -91,8 +94,21 @@ class FakeBackend:
         for g in groups:
             try:
                 out = self.stack([Path(f) for f in g["files"]], Path(g["output_path"]))
-                results.append({"name": g["name"], "status": "ok",
-                                "output_path": str(out), "n_frames": len(g["files"])})
+                result = {"name": g["name"], "status": "ok", "output_path": str(out),
+                          "n_frames": len(g["files"])}
+                self.integrations.append(g)   # tests inspect what was asked for
+                if g.get("console_log"):      # like PixInsight's console, rejection counts included
+                    Path(g["console_log"]).write_text(
+                        f"Integration of {len(g['files'])} images\n"
+                        "Total :   9508991   0.677% (   112600 +   9396391 =   0.008% +   0.669%)\n")
+                    result["console_log"] = str(g["console_log"])
+                if g.get("drizzle"):
+                    missing = [f for f in g["drizzle"]["files"] if not Path(f).exists()]
+                    if missing:
+                        raise RuntimeError(f"missing drizzle data: {missing[:2]}")
+                    result["drizzle_path"] = str(self.stack([Path(f) for f in g["files"]],
+                                                            Path(g["drizzle"]["output_path"])))
+                results.append(result)
             except Exception as e:  # mirror the real backend's per-group isolation
                 results.append({"name": g["name"], "status": "error", "error": str(e)})
         return results

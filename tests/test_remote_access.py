@@ -1,6 +1,7 @@
-"""Remote access: access windows and overrides, who a visitor is (Tailscale
-identity vs. local), the job request queue, and web triage in a reviewer's
-own browser (build -> serve -> Finish review -> follow-up job queued)."""
+"""Remote access: access windows and overrides, who a visitor is (a SkyStack
+account signed in on that device, vs. local), the job request queue, and web
+triage in a reviewer's own browser (build -> serve -> Finish review -> follow-up
+job queued)."""
 from __future__ import annotations
 
 import json
@@ -13,7 +14,8 @@ import pytest
 
 from skystack import jobs
 from skystack import pipeline as P
-from skystack.remote_access import AccessConfig, identify, may_use_dashboard
+from skystack import accounts
+from skystack.remote_access import AccessConfig, Visitor, identify, may_use_dashboard
 from skystack.triage_server import TriageServer, load_session, open_sessions, session_path
 from tests.test_frame_metrics import _measured_and_registered
 from tests.test_pipeline import TARGET, tree  # noqa: F401  (fixture)
@@ -21,10 +23,24 @@ from tests.test_pipeline import TARGET, tree  # noqa: F401  (fixture)
 MON = datetime(2026, 10, 26)   # a Monday
 
 
+HERE = Visitor(None, None, "owner", True, on_this_pc=True)
+PASSWORDS = {"me@example.com": "owner-pass-1", "pal@example.com": "pal-pass-12", "new@example.com": "new-pass-12"}
+
+
 def _access(tmp_path, **cfg):
-    base = {"enabled": True, "owners": ["me@example.com"],
-            "collaborators": {"pal@example.com": {"auto_run": True}, "new@example.com": {}}}
-    return AccessConfig.from_config({"remote_access": {**base, **cfg}}, state_file=tmp_path / "ra.json")
+    """Accounts: me (owner), pal (collaborator, auto_run), new (collaborator, approval needed)."""
+    a = AccessConfig.from_config({"remote_access": {"enabled": True, **cfg}}, state_file=tmp_path / "ra.json")
+    a.users_file = tmp_path / "users.json"
+    if not a.users_file.exists():
+        accounts.add_user(HERE, "me@example.com", PASSWORDS["me@example.com"], "Me", role="owner", path=a.users_file)
+        accounts.add_user(HERE, "pal@example.com", PASSWORDS["pal@example.com"], "Pal", auto_run=True,
+                          path=a.users_file)
+        accounts.add_user(HERE, "new@example.com", PASSWORDS["new@example.com"], "New", path=a.users_file)
+    return a
+
+
+def _sign_in(a, user, address, tailscale_login=None):
+    accounts.sign_in(user, PASSWORDS[user], address, tailscale_login, path=a.users_file)
 
 
 # ---- schedule -------------------------------------------------------------------
@@ -64,30 +80,56 @@ def test_override_wins_until_it_expires(tmp_path):
 
 # ---- identity ---------------------------------------------------------------------
 
-def test_identify_local_owner_tailscale_users_and_strangers(tmp_path):
+def test_identify_local_owner_and_signed_in_devices(tmp_path):
     a = _access(tmp_path)
     assert identify({"Host": "localhost:8501"}, a).role == "owner"
     assert identify({"Host": "127.0.0.1:8502"}, a).local
-    ts = {"Host": "pc.tail1234.ts.net", "X-Forwarded-For": "100.64.0.9"}
-    assert identify({**ts, "Tailscale-User-Login": "Me@Example.com"}, a).role == "owner"
-    pal = identify({**ts, "Tailscale-User-Login": "pal@example.com", "Tailscale-User-Name": "Pal"}, a)
-    assert (pal.role, pal.label, pal.local) == ("collaborator", "Pal", False)
-    # through the proxy without an identity (e.g. a tagged device), even if Host looks local
-    assert identify({"Host": "127.0.0.1:8501", "X-Forwarded-For": "100.64.0.9"}, a).role == "denied"
-    assert identify({**ts, "Tailscale-User-Login": "eve@example.com"}, a).role == "denied"
+    phone = {"Host": "pc.tail1234.ts.net", "X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "pal@example.com"}
+    # a Tailscale identity alone isn't enough any more: sign in first
+    first = identify(phone, a)
+    assert (first.role, first.login, first.address) == ("signed-out", None, "100.64.0.9")
+    _sign_in(a, "pal@example.com", "100.64.0.9", "pal@example.com")
+    pal = identify(phone, a)
+    assert (pal.role, pal.login, pal.label, pal.local) == ("collaborator", "pal@example.com", "Pal", False)
+    # the same account on a second device; both stay signed in
+    laptop = {**phone, "X-Forwarded-For": "100.64.0.10"}
+    assert identify(laptop, a).role == "signed-out"
+    _sign_in(a, "pal@example.com", "100.64.0.10", "pal@example.com")
+    assert identify(laptop, a).login == identify(phone, a).login == "pal@example.com"
+    # the address now carries someone else's Tailscale login: signed out again
+    assert identify({**phone, "Tailscale-User-Login": "eve@example.com"}, a).role == "signed-out"
+    assert identify(phone, a).role == "signed-out"           # and forgotten
+    assert identify(laptop, a).role == "collaborator"        # the other device isn't affected
+    # another device on the network, without the proxy: its socket address
+    _sign_in(a, "me@example.com", "192.168.1.20")
+    assert identify({"Host": "192.168.1.5:8501"}, a, address="192.168.1.20").role == "owner"
+    assert identify({"Host": "192.168.1.5:8501"}, a, address="192.168.1.21").role == "signed-out"
+    accounts.sign_out("100.64.0.10", path=a.users_file)
+    assert identify(laptop, a).role == "signed-out"
+
+
+def test_remembered_devices_expire(tmp_path):
+    a = _access(tmp_path, remember_days=30)
+    _sign_in(a, "pal@example.com", "100.64.0.9")
+    data = json.loads(a.users_file.read_text())
+    data["devices"]["100.64.0.9"]["last_seen"] = (datetime.now() - timedelta(days=31)).isoformat(timespec="seconds")
+    a.users_file.write_text(json.dumps(data))
+    assert identify({"Host": "pc.ts.net", "X-Forwarded-For": "100.64.0.9"}, a).role == "signed-out"
 
 
 def test_dashboard_access_by_role_and_window(tmp_path):
     a = _access(tmp_path)
-    ts = {"Host": "pc.ts.net", "X-Forwarded-For": "100.64.0.9"}
-    pal = identify({**ts, "Tailscale-User-Login": "pal@example.com"}, a)
-    me = identify({**ts, "Tailscale-User-Login": "me@example.com"}, a)
+    _sign_in(a, "pal@example.com", "100.64.0.9")
+    _sign_in(a, "me@example.com", "100.64.0.20")
+    pal = identify({"Host": "pc.ts.net", "X-Forwarded-For": "100.64.0.9"}, a)
+    me = identify({"Host": "pc.ts.net", "X-Forwarded-For": "100.64.0.20"}, a)
     day, night = MON.replace(hour=13), MON.replace(hour=23)
     assert may_use_dashboard(pal, a, night)[0] and not may_use_dashboard(pal, a, day)[0]
     assert "opens Monday 22:00" in may_use_dashboard(pal, a, day)[1]
-    assert may_use_dashboard(me, a, day)[0]
-    eve = identify({**ts, "Tailscale-User-Login": "eve@example.com"}, a)
-    assert not may_use_dashboard(eve, a, night)[0]
+    assert may_use_dashboard(me, a, day)[0]                   # an owner account: any time
+    stranger = identify({"Host": "pc.ts.net", "X-Forwarded-For": "100.64.0.99"}, a)
+    ok, why = may_use_dashboard(stranger, a, night)
+    assert not ok and "Sign in" in why
 
 
 # ---- queue ----------------------------------------------------------------------------
@@ -162,9 +204,11 @@ def test_web_triage_serves_the_page_and_queues_the_follow_up(tree, tmp_path):
         assert _req(base + f"/{entry['session_id']}/{entry['token']}/")[0] == 200   # mount path stripped
         assert _req(base + f"/triage/{entry['session_id']}/wrong/")[0] == 404
         stranger = {"X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "eve@example.com"}
-        assert _req(base + session_path(entry), headers=stranger)[0] == 403
+        code, why = _req(base + session_path(entry), headers=stranger)
+        assert code == 403 and b"Sign in on the SkyStack dashboard" in why
 
         a.set_override("open")
+        _sign_in(a, "pal@example.com", "100.64.0.9", "pal@example.com")
         pal = {"X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "pal@example.com", "Content-Type": "application/json"}
         assert _req(base + session_path(entry) + "submit", {"format": "nope"}, pal)[0] == 400
         code, body = _req(base + session_path(entry) + "submit",
@@ -199,7 +243,7 @@ def test_act_as_only_lowers_a_local_visit(tmp_path, monkeypatch):
     assert identify({"Host": "localhost:8501"}, a, act_as="eve@example.com").role == "denied"
     # never honoured through the proxy: a remote visitor can't pick an identity
     remote = {"Host": "pc.ts.net", "X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "eve@example.com"}
-    assert identify(remote, a, act_as="me@example.com").role == "denied"
+    assert identify(remote, a, act_as="me@example.com").role == "signed-out"
     monkeypatch.setenv("SKYSTACK_ACT_AS", "pal@example.com")
     assert identify({"Host": "127.0.0.1:8501"}, a).role == "collaborator"
 

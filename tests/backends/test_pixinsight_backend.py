@@ -153,7 +153,7 @@ def test_launch_without_gpu_when_another_instance_holds_it(monkeypatch):
     launched = []
     monkeypatch.setattr(pix_backend, "decide_gpu", lambda mode, min_free: (False, "busy"))
     monkeypatch.setattr(pix_backend, "launch_pixinsight",
-                        lambda instance, use_gpu: launched.append(use_gpu) or "proc")
+                        lambda instance, use_gpu, **kw: launched.append(use_gpu) or "proc")
 
     pix_backend.PixInsightBackend({"pixinsight_instance": 2}).start()
 
@@ -174,3 +174,29 @@ def test_decide_gpu_auto(monkeypatch, others, free, expected):
 
     assert cli.decide_gpu("auto", 2048)[0] is expected
     assert cli.decide_gpu("on")[0] is True and cli.decide_gpu("off")[0] is False
+
+
+@pytest.mark.parametrize("use_gpu, preset, expected", [
+    (True, None, str(4 * 1024 ** 3)),      # GPU: a cache big enough for TensorFlow's kernels
+    (True, "1234", "1234"),                 # the user's own setting wins
+    (False, None, None),                    # CPU: no CUDA at all
+])
+def test_gpu_instances_get_a_large_cuda_kernel_cache(monkeypatch, use_gpu, preset, expected):
+    import types
+
+    import astro_utils.pixinsight_cli as cli
+
+    seen = {}
+    fake = types.SimpleNamespace(**vars(cli.subprocess))
+    fake.Popen = lambda cmd, **kw: seen.update(env=kw.get("env")) or types.SimpleNamespace(pid=1)
+    monkeypatch.setattr(cli, "subprocess", fake)
+    monkeypatch.setattr(cli, "_wait_for_sentinel", lambda *a, **k: None)
+    if preset:
+        monkeypatch.setenv("CUDA_CACHE_MAXSIZE", preset)
+    else:
+        monkeypatch.delenv("CUDA_CACHE_MAXSIZE", raising=False)
+
+    cli.launch_pixinsight(instance=9, use_gpu=use_gpu)
+
+    assert seen["env"].get("CUDA_CACHE_MAXSIZE") == expected
+    assert (seen["env"].get("CUDA_VISIBLE_DEVICES") == "-1") is (not use_gpu)

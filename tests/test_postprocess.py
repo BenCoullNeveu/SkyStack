@@ -71,8 +71,8 @@ def test_postprocess_writes_processed_copies_and_export_includes_them(tree, tmp_
     assert P.load_state(paths)["postprocess"]["steps"] == ["bxt_correct"]
 
     names = zipfile.ZipFile(P.stage_export(config, TARGET)).namelist()
-    assert f"{TARGET}/masters/{master.name}" in names
-    assert f"{TARGET}/processed/{out.name}" in names
+    assert f"{TARGET}/masters/{TARGET}_L_300s.xisf" in names       # clean names in the zip
+    assert f"{TARGET}/processed/{TARGET}_L_300s_BXT.xisf" in names
 
 
 def test_postprocess_can_target_specific_masters(tree, tmp_path):
@@ -111,7 +111,7 @@ def test_processed_masters_can_be_added_to_an_existing_zip_post_hoc(tree, tmp_pa
     P.stage_postprocess(config, TARGET, backend=FakeBackend())
     info = P.stage_add_processed(config, TARGET)
 
-    processed_name = f"{TARGET}/processed/{master.stem}_bxtc.xisf"
+    processed_name = f"{TARGET}/processed/{TARGET}_L_300s_BXT.xisf"
     assert info == {"zip": str(out), "added": [processed_name]}
     after = zipfile.ZipFile(out).namelist()
     assert set(after) == before | {processed_name}      # raw lights etc. untouched

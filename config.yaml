@@ -1,4 +1,5 @@
 # === General Settings ===
+data_root: 'D:\Astrophotography\SkyShare Data'  # set by `run_routine.py migrate-layout`
 pixinsight_cli_path: 'C:/Program Files/PixInsight/bin/PixInsight.exe'  # Path to PixInsight CLI executable
 log_level: 'INFO'  # DEBUG, INFO, WARNING, ERROR
 pixinsight_instance: 2
@@ -8,6 +9,7 @@ exit_instance: true
 # free -- TensorFlow in that other instance holds the GPU and a second one stalls initializing.
 pixinsight_gpu: auto  # auto | on | off (off = CPU, slower but never stalls)
 pixinsight_gpu_min_free_mb: 2048
+pixinsight_cuda_cache_mb: 4096   # CUDA kernel cache for GPU instances; too small and BlurXTerminator stalls at "initializing" recompiling
 master_index: db  # db: master flat/dark metadata lives in skystack.db, synced incrementally | parquet: legacy master_index.parquet files
 create_index_files: true # parquet only: rebuild the index files after stacking (false = append to them)
 
@@ -18,6 +20,7 @@ targets_to_share: # List of target names to share master lights for. Empty list 
 # shared_dir: 'D:\\Dropbox\\SKYSHARE\\SELLABLE BUT NEEDS MORE DATA'  # Directory to share master lights
 # shared_dir: 'D:\\Dropbox\\SKYSHARE\\TO PROCESS'  # Directory to share master lights
 shared_dir: 'D:\\Dropbox\\SKYSHARE\\CLIENT DATA'  # Directory to share master lights
+personal_share_dir: 'D:\Dropbox\SKYSHARE\TO PROCESS'  # "Copy masters to Dropbox" in the dashboard: XISF masters for your own processing
 masters_dir: 'D:/Astrophotography/SkyShare Data/REGISTERED'
 output_format: 'fits'  # 'fits' or 'xisf'
 exclude_drizzled: true
@@ -55,6 +58,8 @@ flat_base_dir: 'D:\Astrophotography\SkyShare Data\FLAT'  # Base directory for da
 flat_master_output: 'D:/Astrophotography/SkyShare Data/MASTERS/FLAT'  # Output directory for master dark frames
 flat_search_days: 0 # same day
 flat_rotation_tolerance: 1  # degrees
+flat_min_adu: 2000  # flats with a median under this (16-bit ADU) have no light (panel off, scope covered): set aside in EMPTY/, no master made
+flat_min_frames: 5  # a flat batch (night, filter, exposure, gain, offset, rotation) with fewer isn't stacked; remove them: run_routine.py remove-small-flats, or the Calibration page
 flat_keywords: 
   filter_key: "FILTER"
   rotation_key: "ROTATANG"
@@ -63,12 +68,24 @@ flat_keywords:
   exposure_key: "EXPTIME"
 flat_index_file: "master_index.parquet"
 
+# === Darks for flats ("dark flats", skystack/flat_darks.py) ===
+# Darks at the flats' exposure, gain and offset go in DARK/ like any dark. A short master dark
+# that matches a flat batch is subtracted from each flat before they're integrated, so the
+# master flat holds only the light. A target can override this (dashboard: Details > Calibration).
+flats_use_darks: auto        # auto: when there's a matching master dark (warns when not) | required: flats without one wait | off
+flat_dark_max_exptime: 30    # s: only master darks this short are used for flats
+flat_dark_search_days: 30    # a flat batch takes the matching master dark within this many days (same set temp first, then closest)
+
 # === Image Calibration ===
 target_name: M 33  # Name of the target to process
 light_base_dir: 'D:\Astrophotography\SkyShare Data\LIGHT'
 calibrated_output_dir: 'D:\Astrophotography\SkyShare Data\CALIBRATED'
 calibration_search_days_flat: 30  # ± days to find matching flats. None to ignore date
 calibration_search_months_dark: 7  # ± months to find matching darks. None to ignore date
+darks:                      # Dark frames page (dashboard): which master darks to take again
+  max_age_months: 4         # a master dark older than this needs taking again
+  recent_lights_months: 6   # settings used by lights from this many months back count as needed
+  frames_per_master: 30     # frames to take when the newest master's count is unknown
 only_plot: false  # If true, only generate plots without calibrating
 
 # === FITS Header Keywords ===
@@ -88,6 +105,8 @@ temp_tolerance: 1.0  # degrees Celsius
 
 # === Pipeline: registration -> triage -> stacking -> export (run_routine.py) ===
 registered_output_dir: 'D:/Astrophotography/SkyShare Data/REGISTERED'  # REGISTERED/<target>/{reference,registered,BLINKED,REJECTED,master,...}
+# With data_root set (run_routine.py migrate-layout), the LIGHT/CALIBRATED/REGISTERED/FLAT/DARK/MASTERS
+# folder keys are ignored: everything lives under data_root (see skystack/layout.py, README 'Folder layout').
 
 platesolve:
   astap_path: 'C:/Program Files/astap/astap_cli.exe'
@@ -96,6 +115,13 @@ platesolve:
   timeout_s: 120
 
 registration:
+  drizzle_data: true        # StarAlignment writes .xdrz next to each registered frame (small), for drizzle stacking
+  max_canvas_area: auto     # union canvas: check for far frames above this x one frame's area. auto: follows
+                            # max_rotation (5 deg: ~1.25x, 10 deg: ~1.44x, incl. dithering); or a number
+  far_offset: 0.1           # a frame is "far" when its centre is this x its shorter side from the median centre (dithers: < 0.04)
+  max_rotation: 5           # frames turned more than this (degrees, modulo 180) from the main rotation are still
+                            # registered and stacked, but kept out of the canvas geometry (never rejected for it)
+  far_frames: ask           # far frames making the canvas too large: ask (dashboard) | reject | keep
   canvas: union             # union (all data, ragged edges) | intersection (area every frame covers)
   reference_frame: null     # set to a light's path/file name to register against it instead of the canvas
   preferred_filters: [L]    # the canvas reference is drawn from these filters when present (most stars)
@@ -103,13 +129,14 @@ registration:
 
 remote_access:              # the dashboard for collaborators over Tailscale (python skystack_server.py; README "Remote access")
   enabled: true
-  owners: []                # your own Tailscale login(s), for when you connect from another device (local access is always owner)
+  owners: []                # (before accounts) Tailscale logins; remote visitors now sign in with a SkyStack account (dashboard > Users)
   collaborators: {
-    test@example.com: {auto_run: true}
+    skyshare.astro@gmail.com : {auto_run: true}
   }         # Tailscale login: {auto_run: true|false}; false = you approve each of their jobs
   windows:                  # local time, when collaborators can connect and their jobs can start; end before start = past midnight
     - {days: all, start: "22:00", end: "07:00"}   # days: all, or e.g. [fri, sat]
-  manage_tailscale_serve: false   # true: publish on the tailnet only while open (then owners also only reach it in the window)
+  manage_tailscale_serve: true   # true: publish on the tailnet only while open (then owners also only reach it in the window)
+  remember_days: 90         # a device that signed in stays signed in this long after its last visit
   dashboard_port: 8501
   triage_port: 8502
 
@@ -119,7 +146,7 @@ measurement:               # PixInsight SubframeSelector metrics, measured on ca
   batch_size: 200           # frames per PixInsight call (progress is saved after each)
 
 remote_triage:
-  mode: send                # run's default triage: local (review here, then carry on) | send | build
+  mode: web                 # run's default triage: web (review in your browser, then carry on) | local | send | build
   local_preview_size: 2400  # px; previews for local review can be bigger (the page never leaves this PC)
   local_browser: auto       # auto (Edge/Chrome app window) | default | path to a browser exe
   outbox_dir: 'D:\Dropbox\SKYSHARE\TRIAGE'  # triage HTML packages are copied here for sharing
@@ -132,12 +159,92 @@ remote_triage:
   discord_max_attachment_mb: 10
   delete_rejected: false    # true: delete rejected registered frames instead of moving them to REJECTED/
 
+auto_triage:                # triage without a review: the triage page's suggested cuts per filter/exposure
+  client_targets: true      # client targets (Client Data/) triage this way by default, then run on through the
+                            # colour image(s) and stop before the client export (manual triage stays as the backup)
+  color: true               # make the colour image(s) after an automatic triage (even if color_image.after_stack is off)
+  rules:
+    eccentricity: 0.65      # reject above
+    stars_sigma: 1.5        # reject star counts below median - 1.5 robust sigma
+    fwhm_sigma: 2           # reject FWHM above median + 2 robust sigma
+
 stacking:
+  weighting: psf_signal     # psf_signal (PixInsight's PSF signal weight) | none | nebula | galaxy | dsc | custom
+  weighting_presets:        # formula weights over the measured metrics (WBPP's formula); override or add presets
+    custom:
+      weights: {fwhm: 20, eccentricity: 10, snr: 10, stars: 10, psf_signal: 20, psf_snr: 20}
+      pedestal: 10
+  local_normalization: true
+  rejection: auto           # auto (by frame count) | none | percentile | sigma | winsorized | averaged_sigma | linear_fit | esd | rcr
+  range_low: 0.000005       # Range low (0-1): pixels at or under it are left out of rejection and the average (canvas edges, masked trails); just above 0, as narrowband sky can be a few ADU
+  rejection_params: {}      # override WBPP's thresholds, e.g. {sigmaLow: 4.0, sigmaHigh: 3.0, linearFitLow: 5.0, linearFitHigh: 3.5}
+  trail_masking:            # satellite/aircraft trails found in each frame and set to 0 (black) before stacking
+    enabled: true           # the integration leaves 0 out (range rejection), drizzle included
+    min_snr: 10             # how far a trail must stand out along its length (noise units)
+    full_length: 0.5        # a trail found along at least this fraction of the frame is masked edge to edge, its too-faint stretches too (0: only where found)
+    grow: 2.0               # mask half-width = grow x the trail's half-width + pad: its wings too
+    pad: 4
+    image: false            # also save an image of every frame with a trail, the masked band marked (LOGS/stacks/<stack>.trails.jpg)
+  rejection_maps: true      # keep ImageIntegration's low/high rejection maps in each master XISF (2nd/3rd images, as WBPP does); FITS exports leave them out
+  drizzle:                  # uses the drizzle data made at registration (registration.drizzle_data)
+    enabled: false
+    scale: 2
+    drop_shrink: 0.9
+    kernel: square          # square | circular | gaussian
   min_frames: 3             # groups with fewer frames are skipped
+  keep_superseded: null     # after each stack keep only the newest N earlier stacks (master/superseded/); null: keep all.
+                            # Per target in the dashboard (Results > Earlier stacks), e.g. 0 or 1 for an ongoing project
+  remove_superseded_permanently: false   # false: removed stacks go to the Recycle Bin
   ln_scale: 1024            # LocalNormalization scale (px)
   rejection_thresholds:     # rejection by frame count: <8 percentile, <20 winsorized sigma, else linear fit
     percentile_below: 8
     winsorized_below: 20
+
+continuum:                  # `continuum` command / post-processing: NightPhotons PhotometricContinuumSubtraction
+  after_stack: true         # run after stacking/post-processing when a narrowband master has its broadband
+  broadband:                # narrowband channel -> broadband channels (several = one PCS-weighted continuum)
+    H: [R]
+    O: [G, B]
+  star_removal: starxterminator   # starless versions too: starxterminator | starnet2 | none (starry only)
+  max_stars: 400
+  max_peak: 0.8
+
+color_image:                # `color` command / Masters & export tab: AutoIntegrate colour JPEG(s) from the masters
+  after_stack: true         # run after stacking/post-processing (or untick it in the dashboard)
+  combinations: auto        # auto: the fullest set -- narrowband+broadband: (L)RGB + (Ha)(OIII)(L)RGB; narrowband only: Enhanced SHO, else HOO; broadband only: (L)RGB, or a list: SHO, Enhanced SHO, HOS, HSO, OHS, HOO, Foraxx, RGB, LRGB, HaRGB, HaLRGB, HaOIII-RGB, HaOIII-LRGB
+  enhanced_sho:             # "Enhanced SHO": golden Hubble palette
+    green: 0.8              # H weight in green (R = S, G = green*H, B = O)
+    contrast: 0.03          # S-curve strength after AutoIntegrate
+    saturation: 0.25        # saturation boost, masked to the bright parts (not the dark background)
+    params:                 # extra AutoIntegrate parameters for this palette
+      Enh narrowband more orange: true   # hue shift of greens/yellows towards gold
+  prepare:                  # copies of the inputs, for the colour images only (masters are never touched)
+    autocrop: true          # crop to the area every channel covers, like WBPP's autocrop
+    crop_margin: 4          # extra pixels off each edge
+    gradient: gradient_correction   # gradient_correction (PixInsight's GradientCorrection) | graxpert_ai | graxpert_sample_free | none
+    gradient_correction: {} # GradientCorrection settings other than PixInsight's defaults, e.g. {scale: 5, smoothness: 0.4}
+    graxpert_app: ''        # GraXpert.exe for the GraXpert process (while it's installed); empty = found automatically
+  use_continuum: true       # HaRGB & co from continuum-subtracted narrowband (else AutoIntegrate's own subtraction)
+  nb_boost: {H: 1.0, O: 1.0}   # R' = R + boost*(H - med(H)), B' = B + boost*(O - med(O)) (linear, continuum-subtracted)
+  oiii_green: 0.5           # OIII also goes into green at this fraction of its blue weight (it's teal)
+  luminance_boost: {H: 1.0} # with an L channel: L' = L + boost*(H - med(H)) (0 = luminance unchanged)
+  use_rc_astro: true        # BlurXTerminator + NoiseXTerminator inside AutoIntegrate (retried without if it fails)
+  split_stars: false        # StarXTerminator: process stars separately, then recombine
+  timeout_s: 1800
+  keep_work: false          # keep REGISTERED/<target>/color_work (AutoIntegrate's intermediate files)
+  keep_xisf: false          # also keep each colour image as XISF next to its JPEG (and export it)
+  params:                   # extra AutoIntegrate parameters by scheme kind (names from AutoIntegrateGlobal.js)
+    narrowband:
+      Enh narrowband remove green: true        # SCNR: SHO otherwise comes out very green
+      Enh narrowband leave some green: true
+      Enh narrowband leave some green amount: 0.5
+    rgb: {}
+    all: {}
+
+acp_export:                 # coverage images for Astro Coverage Planner (Masters & export tab, or `acp-export`)
+  dir: 'D:\Dropbox\SKYSHARE\ACP IMAGES'   # the folder ACP scans; one subfolder per target
+  after_stack: true         # push every master after any stack (untick it in the dashboard, or --no-acp)
+  autocrop: true            # crop each master to the area with data first
 
 postprocess:                # applied to the stacked masterLights -> REGISTERED/<target>/processed/
   after_stack: false        # run automatically in `finish` (or pass --postprocess / tick it in the dashboard)
@@ -156,13 +263,32 @@ postprocess:                # applied to the stacked masterLights -> REGISTERED/
         auto_nonstellar_psf: true
         sharpen_nonstellar: 0.80
 
+schedule:
+  daily_transfer:           # Dropbox transfer queued every day at queue_at, started at run_at (cancel it in between
+    enabled: true           #   from the sidebar's Requests); on/off from the dashboard (owner, or accounts allowed to)
+    queue_at: '07:00'
+    run_at: '09:00'
+
 client_export:
+  after_stack: false        # true: export every target after stacking (false: only client targets, under Client Data/)
   client_targets:           # targets exported automatically by `run_routine.py finish`
     - M31 Dmitry Dovidenko
   output_dir: 'D:\\Dropbox\\SKYSHARE\\CLIENT DATA'   # zip goes to <output_dir>/<target>/<target>_<date>.zip
   include_raw_lights: none  # none | kept (frames that passed triage) | all
-  include_calibration_masters: false  # master flats/darks used for the included raw lights
+  include_calibrated_lights: none  # none | kept | all
+  only_plate_solved: true         # leave out raw/calibrated frames ASTAP couldn't plate solve (bad tracking, clouds)
+  include_calibration_masters: false  # master flats/darks used for the included lights (no lights: the kept frames')
+  include_calibration_frames: false   # the raw flats/darks those masters were stacked from (with or without the masters)
+  include_rejected: false   # with kept raw/calibrated lights, also the frames rejected in triage
+  separate_rejected: false  # true: rejected frames (also those in "all") under rejected/, apart from the kept ones
+  cleanup:                  # old client zips: run_routine.py clean-zips, or the dashboard sidebar
+    max_age_days: 10        # zips (and their thumbnails) older than this, by file date (the dashboard can override)
+    log_max_age_days: 180   # export logs (what each zip held, to make it again): kept this long after the zip goes
+    permanent: false        # true: delete instead of the Recycle Bin
+  warn_size_gb: 10          # ask before an export or Dropbox copy larger than this (0: never ask)
   include_processed: true   # also zip the post-processed masters from processed/
+  include_color: true       # also zip the colour images (JPEG + XISF) from processed/color/
+  preview: auto             # colour JPEG copied next to the zip as <zip>_preview.jpg (thumbnail): auto | none | e.g. LRGB
   master_format: fits       # fits | xisf
   compress: true
 

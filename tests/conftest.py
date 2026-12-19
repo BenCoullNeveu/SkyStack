@@ -19,6 +19,19 @@ from skystack.domain import FrameKeywordMap
 REPO_ROOT = Path(__file__).parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _no_real_jobs_dir(tmp_path_factory, monkeypatch):
+    """Keep tests out of the real pipeline_jobs/: code that looks up jobs.DEFAULT_JOBS_DIR
+    when it runs (export logs without a data_root, ...), or the triage registry, gets a temporary
+    folder instead."""
+    from skystack import jobs
+
+    from skystack import triage_server
+
+    monkeypatch.setattr(jobs, "DEFAULT_JOBS_DIR", tmp_path_factory.mktemp("pipeline_jobs"))
+    monkeypatch.setattr(triage_server, "REGISTRY_DIR", tmp_path_factory.mktemp("web_triage"))
+
+
 @pytest.fixture(scope="session")
 def repo_keymap() -> FrameKeywordMap:
     """The keyword map matching this repo's actual config.yaml.
@@ -98,6 +111,14 @@ def isolated_pipeline_db(tmp_path, monkeypatch):
     db_path = tmp_path / "skystack_test.db"
     monkeypatch.setattr(pipeline, "DB_PATH", db_path)
     return db_path
+
+
+@pytest.fixture(autouse=True)
+def no_real_master_darks(monkeypatch):
+    """Darks for flats (skystack/flat_darks.py) never read the real MASTERS/DARK or skystack.db."""
+    from skystack import flat_darks
+
+    monkeypatch.setattr(flat_darks, "dark_index", lambda config, db_path=None: [])
 
 
 @pytest.fixture(autouse=True)

@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
-from astro_utils.fits_helpers import read_header_info
+from astro_utils.fits_helpers import read_header_info, observing_night
 
 logger = logging.getLogger(__name__)
 
@@ -73,10 +73,16 @@ def _frame_info(path: Path) -> Dict[str, Any]:
         hdr = read_header_info(Path(path))
     except Exception:
         hdr = {}
+    try:
+        night = observing_night(hdr)
+    except Exception:
+        night = None
     return {
         "filter": hdr.get("FILTER"),
         "exptime": hdr.get("EXPTIME") or hdr.get("EXPOSURE"),
         "date": hdr.get("DATE-OBS"),
+        # the observing night (local date 12 h earlier), so a night's frames share one date
+        "night": night.isoformat() if night else None,
     }
 
 
@@ -99,6 +105,7 @@ def build_triage_package(
     metrics: Optional[Dict[str, Dict[str, Any]]] = None,
     metric_spec: Optional[List[Dict[str, Any]]] = None,
     local: Optional[Dict[str, Any]] = None,
+    preload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Write the triage HTML and its local manifest. Returns the manifest.
 
@@ -148,6 +155,8 @@ def build_triage_package(
         "frames": records,
         "metric_spec": metric_spec or [],
         "local": local,
+        # earlier decisions the page starts from (its Import button does the same by hand)
+        "preload": preload,
     }
     data_json = json.dumps(payload, separators=(",", ":")).replace("</", "<\\/")
     html = TEMPLATE_PATH.read_text(encoding="utf-8")
@@ -264,11 +273,20 @@ def apply_decisions(
             dest_dir = None
         if dest_dir is not None and src.parent.resolve() == dest_dir.resolve():
             continue   # re-triage: already where this decision puts it
+        drizzle = src.with_suffix(".xdrz")   # StarAlignment's drizzle data travels with its frame
         if not rejected:
-            summary["moved"].append(str(_safe_move(src, Path(keep_dir) / src.name)))
+            moved = _safe_move(src, Path(keep_dir) / src.name)
+            summary["moved"].append(str(moved))
         elif delete_rejected:
             src.unlink()
             summary["deleted"].append(str(src))
+            drizzle.unlink(missing_ok=True)
+            continue
         elif reject_dir is not None:
-            summary["moved"].append(str(_safe_move(src, Path(reject_dir) / src.name)))
+            moved = _safe_move(src, Path(reject_dir) / src.name)
+            summary["moved"].append(str(moved))
+        else:
+            continue
+        if drizzle.exists():
+            drizzle.replace(moved.with_suffix(".xdrz"))
     return summary

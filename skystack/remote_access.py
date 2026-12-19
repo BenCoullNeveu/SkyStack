@@ -81,6 +81,8 @@ class AccessConfig:
     triage_port: int = 8502
     manage_tailscale_serve: bool = False
     state_file: Path = STATE_FILE
+    remember_days: int = 90          # a signed-in device stays signed in this long after its last visit
+    users_file: Optional[Path] = None   # skystack_users.json (accounts.USERS_FILE); tests point it elsewhere
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any], state_file: Path = STATE_FILE) -> "AccessConfig":
@@ -99,7 +101,12 @@ class AccessConfig:
             triage_port=int(cfg.get("triage_port", 8502)),
             manage_tailscale_serve=bool(cfg.get("manage_tailscale_serve", False)),
             state_file=state_file,
+            remember_days=int(cfg.get("remember_days", 90)),
         )
+
+    def _users_file(self) -> Path:
+        from skystack import accounts
+        return Path(self.users_file or accounts.USERS_FILE)
 
     # ---- schedule ----------------------------------------------------------
 
@@ -164,7 +171,13 @@ class AccessConfig:
     # ---- who's visiting ------------------------------------------------------
 
     def role(self, login: Optional[str]) -> str:
+        """A SkyStack account's role; logins listed in config.yaml (owners, collaborators)
+        still count for jobs requested before accounts existed."""
+        from skystack import accounts
         login = (login or "").lower()
+        account = accounts.get_user(login, self._users_file()) if login else None
+        if account:
+            return account["role"]
         if login and login in self.owners:
             return "owner"
         if login and login in self.collaborators:
@@ -172,6 +185,10 @@ class AccessConfig:
         return "denied"
 
     def needs_approval(self, login: Optional[str]) -> bool:
+        from skystack import accounts
+        account = accounts.get_user(login, self._users_file()) if login else None
+        if account:
+            return account["role"] != "owner" and not account.get("auto_run", False)
         return not bool(self.collaborators.get((login or "").lower(), {}).get("auto_run", False))
 
     def may_start(self, job: Mapping[str, Any], now: Optional[datetime] = None) -> bool:
@@ -182,24 +199,30 @@ class AccessConfig:
 
 @dataclass(frozen=True)
 class Visitor:
-    login: Optional[str]
+    login: Optional[str]     # the SkyStack account (username)
     name: Optional[str]
-    role: str            # owner | collaborator | denied
+    role: str            # owner | collaborator | signed-out | denied
     local: bool          # the owner at this machine (not through tailscale serve)
     on_this_pc: bool = False   # connected to 127.0.0.1 directly (also when testing with ACT_AS_ENV)
+    address: Optional[str] = None           # the device's address (its Tailscale IP through tailscale serve)
+    tailscale_login: Optional[str] = None   # who Tailscale says this device belongs to, if anyone
 
     @property
     def label(self) -> str:
         return "this computer" if self.local else (self.name or self.login or "unknown")
 
 
-def identify(headers: Mapping[str, str], access: AccessConfig, act_as: Optional[str] = None) -> Visitor:
+def identify(headers: Mapping[str, str], access: AccessConfig, act_as: Optional[str] = None,
+             address: Optional[str] = None) -> Visitor:
     """Who sent this request. Direct local access (no proxy in between) is the
-    owner; anything through `tailscale serve` must carry an allowed Tailscale
-    identity. Header names are matched case-insensitively.
+    owner. Anyone else -- through `tailscale serve`, or another device on the
+    network -- is the SkyStack account their device's address is signed in as
+    (skystack/accounts.py), or "signed-out". The address is the first
+    X-Forwarded-For hop (tailscale serve's), else `address` (the socket's peer).
+    Header names are matched case-insensitively.
 
     act_as (e.g. the dashboard's ?as=<login>) or ACT_AS_ENV makes a direct
-    local visit count as that login instead, for testing a collaborator's
+    local visit count as that account instead, for testing a collaborator's
     view next to the owner's. It's ignored for anything coming through the proxy."""
     h = {str(k).lower(): v for k, v in (headers or {}).items()}
     host = h.get("host") or ""
@@ -211,12 +234,21 @@ def identify(headers: Mapping[str, str], access: AccessConfig, act_as: Optional[
         if act_as:   # testing: see this PC as that login (can only lower the owner's rights)
             return Visitor(act_as.lower(), f"{act_as} (test)", access.role(act_as), False, on_this_pc=True)
         return Visitor(None, None, "owner", True, on_this_pc=True)
-    return Visitor(login, h.get("tailscale-user-name"), access.role(login), False)
+    from skystack import accounts
+    forwarded = (h.get("x-forwarded-for") or "").split(",")[0].strip()
+    device = forwarded or (address or "").strip() or None
+    user = accounts.device_user(device, login, access.remember_days, access._users_file())
+    if user is None:
+        return Visitor(None, h.get("tailscale-user-name"), "signed-out", False, address=device, tailscale_login=login)
+    account = accounts.get_user(user, access._users_file()) or {}
+    return Visitor(user, account.get("name"), access.role(user), False, address=device, tailscale_login=login)
 
 
 def may_use_dashboard(visitor: Visitor, access: AccessConfig, now: Optional[datetime] = None) -> Tuple[bool, str]:
     if visitor.role == "owner":
         return True, ""
+    if visitor.role == "signed-out":
+        return False, "Sign in to use SkyStack."
     if visitor.role == "collaborator":
         if not access.enabled:
             return False, "Remote access is turned off."
@@ -225,8 +257,7 @@ def may_use_dashboard(visitor: Visitor, access: AccessConfig, now: Optional[date
         nxt = access.next_change(now) if access.override()["mode"] == "auto" else None
         return False, "The dashboard is closed right now" + (f"; it opens {nxt:%A %H:%M}." if nxt else ".")
     who = visitor.login or "your device"
-    return False, (f"{who} isn't on the list of people who can use this dashboard. "
-                   "Ask the owner to add you under remote_access.collaborators.")
+    return False, f"{who} has no access to this dashboard. Ask the owner for an account."
 
 
 # ---- tailscale serve -------------------------------------------------------------

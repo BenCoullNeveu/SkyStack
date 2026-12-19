@@ -50,7 +50,8 @@ function main() {
     });
     P.mode = StarAlignment.prototype.RegisterMatch;
     P.distortionCorrection = params.distortion_correction !== false;
-    P.generateDrizzleData = false;
+    // .xdrz next to each registered frame, for DrizzleIntegration at stacking time
+    P.generateDrizzleData = params.drizzle_data === true;
     P.pixelInterpolation = StarAlignment.prototype.Auto;
     P.outputDirectory = params.output_dir;
     P.outputExtension = ".xisf";

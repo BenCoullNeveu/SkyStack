@@ -128,3 +128,17 @@ def test_downsample_linear_handles_rgb():
     assert np.allclose(result[..., 0], 10.0)
     assert np.allclose(result[..., 1], 20.0)
     assert np.allclose(result[..., 2], 30.0)
+
+
+def test_empty_union_border_doesnt_change_the_stretch():
+    import numpy as np
+    from QuickBlink import _stretch_params, auto_stretch
+    rng = np.random.default_rng(1)
+    sky = rng.normal(0.1, 0.01, (200, 300)).astype(np.float32).clip(1e-4, None)
+    padded = np.zeros((400, 600), dtype=np.float32)        # registered onto a union canvas: 3/4 empty
+    padded[100:300, 150:450] = sky
+    a, b = _stretch_params(sky), _stretch_params(padded)
+    assert np.allclose(a, b, rtol=1e-3)
+    out = auto_stretch(padded)
+    assert (out[padded == 0] == 0).all()                   # the empty area stays black
+    assert abs(float(np.median(out[100:300, 150:450])) - 0.25) < 0.03   # sky lands at the usual 25% grey

@@ -29,6 +29,7 @@ calls it periodically, and the dashboard after approving or queueing one.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import subprocess
@@ -42,14 +43,17 @@ RUN_ROUTINE = REPO_ROOT / "run_routine.py"
 DEFAULT_JOBS_DIR = REPO_ROOT / "pipeline_jobs"
 STARTUP_GRACE_S = 60
 WAITING_STATUSES = ("queued", "awaiting_approval")
+_ID_SEQ = itertools.count()
 REQUESTED_BY_ENV = "SKYSTACK_REQUESTED_BY"   # passed to the job, e.g. for web triage follow-ups
 
 # Stages the dashboard can launch, in pipeline order
 STAGES = ("run", "calibrate", "measure", "reference", "register", "triage",
-          "apply-triage", "stack", "postprocess", "export", "add-processed", "finish")
-TRIAGE_MODES = ("local", "web", "send", "build")
+          "apply-triage", "stack", "postprocess", "continuum", "color", "acp-export", "export", "add-processed", "finish", "redo",
+          "share-masters", "clean-work", "move-target", "rename-target", "restore-frames", "daily",
+          "split-target", "combine-targets", "undo-regroup")
+TRIAGE_MODES = ("local", "web", "send", "build", "auto")
 # stages that carry on after triage decisions: stack, then [postprocess] and [export]
-_AFTER_TRIAGE = ("run", "triage", "finish")
+_AFTER_TRIAGE = ("run", "triage", "finish", "redo")
 
 
 # ---------------------------------------------------------------------------
@@ -64,23 +68,67 @@ def pipeline_argv(
     skip_transfer: bool = False,
     skip_masters: bool = False,
     skip_measure: bool = False,
+    skip_calibrate: bool = False,
+    skip_register: bool = False,
     triage_mode: Optional[str] = None,
     local: bool = False,
     web: bool = False,
+    auto: bool = False,
     carry_on: bool = True,
     triage_scope: str = "pending",
+    preload: Optional[Path] = None,
     deliver: bool = True,
     canvas: Optional[str] = None,
     reference_frame: Optional[str] = None,
+    rebuild_reference: bool = False,
     force: bool = False,
+    no_dark: bool = False,
     decisions: Sequence[Path] = (),
     export: Optional[bool] = None,
     raw_lights: Optional[str] = None,
     with_calibration: Optional[bool] = None,
+    calibration_frames: Optional[bool] = None,
+    rejected: Optional[bool] = None,
+    separate_rejected: Optional[bool] = None,
+    calibrated_lights: Optional[str] = None,
+    color_images: Optional[bool] = None,
+    preview: Optional[str] = None,
+    only_solved: Optional[bool] = None,
+    dataset: Optional[str] = None,
+    like: Optional[str] = None,
     postprocess: Optional[bool] = None,
     steps: Sequence[str] = (),
+    continuum: Optional[bool] = None,
+    acp: Optional[bool] = None,
+    color: Optional[bool] = None,
+    combos: Sequence[str] = (),
+    star_removal: Optional[str] = None,
+    far_frames: Optional[str] = None,
+    max_rotation: Optional[float] = None,
+    acp_filters: Sequence[str] = (),
+    rc_astro: Optional[bool] = None,
+    autocrop: Optional[bool] = None,
+    gradient: Optional[str] = None,
+    keep_xisf: Optional[bool] = None,
     masters: Sequence[str] = (),
     processed: Optional[bool] = None,
+    weighting: Optional[str] = None,
+    local_normalization: Optional[bool] = None,
+    drizzle: Optional[bool] = None,
+    drizzle_scale: Optional[float] = None,
+    drizzle_shrink: Optional[float] = None,
+    drizzle_kernel: Optional[str] = None,
+    rejection: Optional[str] = None,
+    rejection_params: Optional[Dict[str, float]] = None,
+    trail_masking: Optional[bool] = None,
+    trail_image: Optional[bool] = None,
+    client: Optional[bool] = None,
+    into: Optional[str] = None,
+    frames_file: Optional[Path] = None,
+    mode: Optional[str] = None,
+    op_id: Optional[str] = None,
+    note: Optional[str] = None,
+    new_name: Optional[str] = None,
 ) -> List[str]:
     """Arguments for run_routine.py; options that don't apply to `stage` are ignored."""
     if stage not in STAGES:
@@ -91,32 +139,79 @@ def pipeline_argv(
         raise ValueError(f"Unknown triage mode {triage_mode!r}")
 
     argv = [stage, "-t", target]
-    if stage not in ("apply-triage", "stack", "postprocess", "add-processed"):
+    if stage not in ("apply-triage", "stack", "postprocess", "continuum", "color", "acp-export", "add-processed",
+                     "redo", "share-masters", "clean-work", "move-target", "rename-target", "restore-frames",
+                     "split-target", "combine-targets", "undo-regroup"):
         for s in sessions:
             argv += ["-s", s]
 
+    if stage == "redo":
+        argv.append("--yes")   # the dashboard asks for confirmation itself
+        if triage_mode:
+            argv += ["--triage", triage_mode]
     if stage == "run":
         argv += ["--skip-transfer"] if skip_transfer else []
         argv += ["--skip-masters"] if skip_masters else []
         argv += ["--skip-measure"] if skip_measure else []
+        argv += ["--skip-calibrate"] if skip_calibrate else []
+        argv += ["--skip-register"] if skip_register else []
+        argv += ["--triage-scope", "all"] if triage_scope == "all" else []
         if triage_mode:
             argv += ["--triage", triage_mode]
         elif not deliver:
             argv.append("--no-deliver")
     if stage == "triage":
         argv += ["--all"] if triage_scope == "all" else []
-        if local or web:
-            argv.append("--local" if local else "--web")
+        argv += ["--preload", str(preload)] if preload else []
+        if auto or local or web:
+            argv.append("--auto" if auto else "--local" if local else "--web")
             argv += ["--no-continue"] if not carry_on else []
         elif not deliver:
             argv.append("--no-deliver")
+    if stage == "acp-export":
+        for f in acp_filters:
+            argv += ["--filter", f]
+    if stage in ("run", "reference", "redo") and far_frames:
+        argv += ["--far-frames", far_frames]
+    if stage in ("run", "reference", "redo") and max_rotation is not None:
+        argv += ["--max-rotation", f"{float(max_rotation):g}"]
     if stage in ("run", "reference"):
         if canvas:
             argv += ["--canvas", canvas]
         if reference_frame:
             argv += ["--reference-frame", reference_frame]
-    if stage in ("register", "measure") and force:
+        if rebuild_reference:
+            argv.append("--rebuild-reference")
+    if stage == "move-target":
+        if client is None:
+            raise ValueError("'move-target' needs client=True (Client Data) or False (Data)")
+        argv.append("--client" if client else "--own")
+    if stage == "rename-target":
+        if not (new_name or "").strip():
+            raise ValueError("'rename-target' needs new_name")
+        argv += ["--to", new_name.strip()]
+    if stage in ("split-target", "combine-targets"):
+        if not into:
+            raise ValueError(f"'{stage}' needs into=<target>")
+        argv += ["--into", into]
+        if note:
+            argv += ["--note", note]
+    if stage == "split-target":
+        if not frames_file:
+            raise ValueError("'split-target' needs frames_file (a JSON list of raw light paths)")
+        argv += ["--frames-file", str(frames_file)]
+        if client is not None:
+            argv.append("--client" if client else "--own")
+    if stage == "combine-targets" and mode:
+        argv += ["--mode", mode]
+    if stage == "undo-regroup":
+        if not op_id:
+            raise ValueError("'undo-regroup' needs op_id")
+        argv += ["--op", op_id]
+    if stage in ("calibrate", "register", "measure", "clean-work") and force:
         argv.append("--force")
+    if stage in ("calibrate", "run") and no_dark:
+        argv.append("--no-dark-ok")
     if stage in _AFTER_TRIAGE:
         if postprocess is not None:
             argv.append("--postprocess" if postprocess else "--no-postprocess")
@@ -125,16 +220,72 @@ def pipeline_argv(
     if stage in _AFTER_TRIAGE or stage == "postprocess":
         for s in steps:
             argv += ["--step", s]
-    if stage in _AFTER_TRIAGE or stage == "export":
+    if stage in _AFTER_TRIAGE or stage in ("export", "share-masters"):
         if raw_lights:
             argv += ["--raw-lights", raw_lights]
+        if calibrated_lights:
+            argv += ["--calibrated-lights", calibrated_lights]
         if with_calibration is not None:
             argv.append("--with-calibration" if with_calibration else "--no-calibration")
-        if processed is not None:
+        if calibration_frames is not None:
+            argv.append("--calibration-frames" if calibration_frames else "--no-calibration-frames")
+        if rejected is not None:
+            argv.append("--rejected" if rejected else "--no-rejected")
+        if separate_rejected is not None:
+            argv.append("--separate-rejected" if separate_rejected else "--no-separate-rejected")
+        if processed is not None and (processed or stage != "share-masters"):
             argv.append("--processed" if processed else "--no-processed")
+        if color_images is not None and (color_images or stage != "share-masters"):
+            argv.append("--color-images" if color_images else "--no-color-images")
+        if preview and stage != "share-masters":
+            argv += ["--preview", preview]
+        if only_solved is not None:
+            argv.append("--only-solved" if only_solved else "--no-only-solved")
+        if dataset and stage == "export":
+            argv += ["--dataset", dataset]
+        if like and stage == "export":
+            argv += ["--like", like]
+    if stage == "stack" or stage in _AFTER_TRIAGE:
+        argv += ["--weighting", weighting] if weighting else []
+        if local_normalization is not None:
+            argv.append("--local-normalization" if local_normalization else "--no-local-normalization")
+        if drizzle is not None:
+            argv.append("--drizzle" if drizzle else "--no-drizzle")
+        argv += ["--rejection", rejection] if rejection else []
+        for name, value in (rejection_params or {}).items():
+            argv += ["--rejection-param", f"{name}={value:g}"]
+        if trail_masking is not None:
+            argv.append("--trail-masking" if trail_masking else "--no-trail-masking")
+        if trail_image is not None:
+            argv.append("--trail-image" if trail_image else "--no-trail-image")
+        if drizzle:
+            argv += ["--drizzle-scale", f"{drizzle_scale:g}"] if drizzle_scale else []
+            argv += ["--drizzle-shrink", f"{drizzle_shrink:g}"] if drizzle_shrink is not None else []
+            argv += ["--drizzle-kernel", drizzle_kernel] if drizzle_kernel else []
     if stage == "postprocess":
         for m in masters:
             argv += ["--master", m]
+    if stage in _AFTER_TRIAGE or stage == "color":   # color: use continuum-subtracted narrowband
+        if continuum is not None:
+            argv.append("--continuum" if continuum else "--no-continuum")
+    if stage == "color" and rc_astro is not None:
+        argv.append("--rc-astro" if rc_astro else "--no-rc-astro")
+    if (stage in _AFTER_TRIAGE or stage == "stack") and acp is not None:
+        argv.append("--acp" if acp else "--no-acp")
+    if stage in _AFTER_TRIAGE:
+        if color is not None:
+            argv.append("--color" if color else "--no-color")
+    if stage in _AFTER_TRIAGE or stage == "color":
+        for c in combos:
+            argv += ["--combo", c]
+    if stage in _AFTER_TRIAGE or stage in ("color", "continuum"):
+        argv += ["--star-removal", star_removal] if star_removal else []
+    if stage in _AFTER_TRIAGE or stage == "color":
+        if autocrop is not None:
+            argv.append("--autocrop" if autocrop else "--no-autocrop")
+        argv += ["--gradient", gradient] if gradient else []
+        if keep_xisf is not None:
+            argv.append("--keep-xisf" if keep_xisf else "--no-keep-xisf")
     if stage in ("apply-triage", "finish"):
         argv += [str(d) for d in decisions]
     return argv
@@ -184,7 +335,7 @@ def list_jobs(jobs_dir: Path = DEFAULT_JOBS_DIR, target: Optional[str] = None) -
             continue
         if target is None or job.get("target") == target:
             jobs.append(job)
-    return sorted(jobs, key=_job_time, reverse=True)
+    return sorted(jobs, key=lambda j: (_job_time(j), j["id"]), reverse=True)
 
 
 def _job_time(job: Dict[str, Any]) -> str:
@@ -197,7 +348,9 @@ def running_job(jobs_dir: Path = DEFAULT_JOBS_DIR) -> Optional[Dict[str, Any]]:
 
 def waiting_jobs(jobs_dir: Path = DEFAULT_JOBS_DIR) -> List[Dict[str, Any]]:
     """Queued and awaiting-approval requests, oldest first."""
-    return sorted((j for j in list_jobs(jobs_dir) if j["status"] in WAITING_STATUSES), key=_job_time)
+    # by submission; the id (microsecond timestamp) breaks ties within the same second
+    return sorted((j for j in list_jobs(jobs_dir) if j["status"] in WAITING_STATUSES),
+                  key=lambda j: (j.get("submitted") or j.get("started") or "", j["id"]))
 
 
 def read_log(job: Dict[str, Any], max_lines: int = 200) -> str:
@@ -227,11 +380,12 @@ def _process_alive(pid: Optional[int], create_time: Optional[float]) -> bool:
 
 
 def _new_job(argv: Sequence[str], jobs_dir: Path, status: str,
-             requested_by: Optional[str] = None) -> Dict[str, Any]:
+             requested_by: Optional[str] = None, **extra) -> Dict[str, Any]:
     argv = list(argv)
     now = datetime.now()
-    # time-ordered, plus a random part: two requests in the same clock tick mustn't collide
-    job_id = now.strftime("%Y%m%d-%H%M%S-%f") + "-" + os.urandom(2).hex()
+    # time-ordered; the Windows clock can repeat a microsecond, so a sequence number keeps
+    # this process's ids in order and a random part keeps other processes' from colliding
+    job_id = f"{now:%Y%m%d-%H%M%S-%f}-{next(_ID_SEQ) % 10000:04d}{os.urandom(1).hex()}"
     return {
         "id": job_id,
         "argv": argv,
@@ -246,6 +400,7 @@ def _new_job(argv: Sequence[str], jobs_dir: Path, status: str,
         "pid": None,
         "pid_create_time": None,
         "requested_by": requested_by,
+        **extra,
     }
 
 
@@ -282,11 +437,13 @@ def start_job(argv: Sequence[str], jobs_dir: Path = DEFAULT_JOBS_DIR,
 
 
 def submit_request(argv: Sequence[str], jobs_dir: Path = DEFAULT_JOBS_DIR,
-                   requested_by: Optional[str] = None, needs_approval: bool = False) -> Dict[str, Any]:
-    """Queue run_routine.py <argv> to start when it may (see start_next_queued)."""
+                   requested_by: Optional[str] = None, needs_approval: bool = False,
+                   **extra) -> Dict[str, Any]:
+    """Queue run_routine.py <argv> to start when it may (see start_next_queued). extra goes
+    into the job record, e.g. not_before (ISO time it may start at) and scheduled."""
     jobs_dir = Path(jobs_dir)
     jobs_dir.mkdir(parents=True, exist_ok=True)
-    job = _new_job(argv, jobs_dir, "awaiting_approval" if needs_approval else "queued", requested_by)
+    job = _new_job(argv, jobs_dir, "awaiting_approval" if needs_approval else "queued", requested_by, **extra)
     _write_job(jobs_dir, job)
     return job
 
@@ -311,12 +468,14 @@ def reject_request(job_id: str, jobs_dir: Path = DEFAULT_JOBS_DIR, by: Optional[
 
 def start_next_queued(jobs_dir: Path = DEFAULT_JOBS_DIR,
                       may_start: Callable[[Dict[str, Any]], bool] = lambda job: True) -> Optional[Dict[str, Any]]:
-    """Start the oldest queued request that may_start(job) allows, if nothing is running."""
+    """Start the oldest queued request that may_start(job) allows and whose not_before
+    time has come, if nothing is running."""
     jobs_dir = Path(jobs_dir)
     if running_job(jobs_dir) is not None:
         return None
+    now = datetime.now().isoformat(timespec="seconds")
     for job in waiting_jobs(jobs_dir):
-        if job["status"] == "queued" and may_start(job):
+        if job["status"] == "queued" and (job.get("not_before") or "") <= now and may_start(job):
             return _launch(job, jobs_dir)
     return None
 
@@ -362,20 +521,21 @@ def _exec(job_id: str, jobs_dir: Path) -> int:
     with open(job["log"], "w", encoding="utf-8", buffering=1) as log:
         log.write(f"$ python run_routine.py {' '.join(job['argv'])}\n\n")
         log.flush()
-        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "SKYSTACK_JOB_ID": job_id}
         if job.get("requested_by"):
             env[REQUESTED_BY_ENV] = job["requested_by"]
         try:
             rc = subprocess.run(
                 [sys.executable, "-u", str(RUN_ROUTINE), *job["argv"]],
-                cwd=REPO_ROOT, stdout=log, stderr=subprocess.STDOUT, env=env,
+                cwd=REPO_ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
             ).returncode
         except Exception as e:  # e.g. interpreter missing -- still record an outcome
             log.write(f"\nFailed to start: {e}\n")
             rc = -1
     job = json.loads(_job_path(jobs_dir, job_id).read_text())
     if job["status"] == "running":  # cancel_job may have got here first
-        job.update(status="succeeded" if rc == 0 else "failed", returncode=rc,
+        # run_routine's DECISION_EXIT: stopped to let someone choose (e.g. far frames), not a failure
+        job.update(status="succeeded" if rc == 0 else "needs_decision" if rc == 3 else "failed", returncode=rc,
                    ended=datetime.now().isoformat(timespec="seconds"))
         _write_job(jobs_dir, job)
     return rc

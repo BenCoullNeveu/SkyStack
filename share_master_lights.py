@@ -7,19 +7,19 @@ from astro_utils.fits_helpers import xisf2fits, fits2xisf
 from astro_utils.file_ops import safe_copy
 
 # --- Configuration loading ---
+from astro_utils.config_loader import load_config
+
 config_path = Path(__file__).parent / "config.yaml"
-with config_path.open("r") as f:
-    config = yaml.safe_load(f)
-    
+config = load_config(config_path)
+
 SHARED_DIR = Path(config.get("shared_dir"))
-MASTERS_DIR = Path(config.get("masters_dir"))
 OUTPUT_FORMAT = config.get("output_format", "fits")
 OVERWRITE_SHARED = config.get("overwrite_shared", False)
 TARGETS = config.get("targets_to_share", [])
 EXCLUDE_DRIZZLED = config.get("exclude_drizzled", True)
 COMBINE_LOGS = config.get("combine_logs", False)
 
-# note that masters are found in REGISTERED/<TargetName>/master/masterLight*.xisf (or .fits)
+# masters: skystack.pipeline.TargetPaths(...).master_dir (Data/<target>/MASTERS, or REGISTERED/<target>/master)
 
 def share_master_lights(target_name: str, shared_dir: Path, masters_dir: Path, output_format='fits', exclude_drizzled=False, overwrite=False):
     """
@@ -149,7 +149,8 @@ def create_summary(target_name: str, shared_dir: Path, log_dir: Path, combine_lo
                             int_time = float(exposure[:-1]) * int(num_frames) / 3600 if exposure else 0
                             total_integration += int_time
                             f.write(f"{filter},{exposure},{binning},{rejection_method},{num_frames},{int_time:.2f},{date_created}\n")
-        f.write(f"\n# TOTAL INTEGRATION TIME: {total_integration:.2f} hrs\n")
+        from skystack.client_export import format_hours
+        f.write(f"\n# TOTAL INTEGRATION TIME: {format_hours(total_integration)}\n")
 
 
 def compressFiles(directory:Path):
@@ -170,6 +171,8 @@ if __name__ == "__main__":
     for target in TARGETS:
         print("--------------------------------")
         print(f"Processing target: {target}")
-        share_master_lights(target, SHARED_DIR, MASTERS_DIR / target / "master", output_format=OUTPUT_FORMAT, exclude_drizzled=EXCLUDE_DRIZZLED, overwrite=OVERWRITE_SHARED)
-        create_summary(target, SHARED_DIR / target, MASTERS_DIR / target / "logs", combine_logs=COMBINE_LOGS)
+        from skystack.pipeline import TargetPaths
+        paths = TargetPaths.from_config(config, target)
+        share_master_lights(target, SHARED_DIR, paths.master_dir, output_format=OUTPUT_FORMAT, exclude_drizzled=EXCLUDE_DRIZZLED, overwrite=OVERWRITE_SHARED)
+        create_summary(target, SHARED_DIR / target, paths.logs_dir, combine_logs=COMBINE_LOGS)
         compressFiles(SHARED_DIR / target)
