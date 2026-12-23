@@ -1192,7 +1192,7 @@ def _render_triage_actions(ctx, after: dict, candidates: dict, auto) -> None:
         st.caption("No triage page has been made for this target yet.")
     else:
         session_id = triage.get("session_id")
-        package = Path(triage.get("package", ""))
+        package = Path(triage["package"]) if triage.get("package") else None   # automatic triage: no page
         status = "decisions applied" if triage.get("applied") else "waiting for decisions"
         extra = ""
         if triage.get("applied") and triage.get("metric_rejected") is not None:
@@ -1203,7 +1203,7 @@ def _render_triage_actions(ctx, after: dict, candidates: dict, auto) -> None:
         delivery = triage.get("delivery") or {}
         if delivery:
             st.caption(f"Outbox: {delivery.get('outbox_path') or '—'} · Discord: {delivery.get('discord')}")
-        if package.exists() and triage.get("mode") != "local":
+        if package and package.exists() and triage.get("mode") != "local":
             st.download_button("Download triage page", package.read_bytes(), file_name=package.name,
                                mime="text/html", key="pl_dl_pkg")
 
