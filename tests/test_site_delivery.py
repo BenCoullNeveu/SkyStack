@@ -45,7 +45,7 @@ class FakeSite:
     def __init__(self):
         self.sessions = {CODE}
         self.deliveries, self.uploads, self.calls, self.fail = {}, {}, [], {}
-        self.key_seen_by_storage = False
+        self.key_seen_by_storage, self.previews = False, []
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -54,7 +54,7 @@ class FakeSite:
 
             def _do(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                step = "put" if self.command == "PUT" else self.path.rsplit("/", 1)[-1]
+                step = "put" if self.command == "PUT" else self.path.split("?")[0].rsplit("/", 1)[-1]
                 planned = site.fail.get(step) or []
                 what = planned.pop(0) if planned else None
                 if what == "cut":
@@ -99,6 +99,11 @@ class FakeSite:
             return 200, {}
         if auth != f"Bearer {KEY}":
             return 401, {"error": "Unauthorized"}
+        if step == "previews":
+            assert request.path == f"/api/ops/previews?code={CODE}" and request.headers["Content-Type"] == "image/jpeg"
+            assert body[:3] == b"\xff\xd8\xff" and len(body) <= 4 * 1024 * 1024
+            self.previews.append((body, [d["state"] for d in self.deliveries.values()]))
+            return 200, {"ok": True}
         assert request.headers["Content-Type"] == "application/json"
         data = json.loads(body)
         if step == "deliveries":
@@ -189,7 +194,8 @@ def test_the_code_comes_from_the_target_name_or_the_option():
     assert D.session_code("M 31 [1A2B3C4D] for X") == CODE
     assert D.session_code("M 31 for X", " 1A2B3C4D ") == CODE
     assert D.session_code("M 31 [1a2b3c4d] for X", CODE) == CODE
-    for target, code, why in (("M 31 for X", None, "pass --code"), ("M 31 [1a2b3c4d]", None, "pass --code"),
+    assert D.session_code("M 31 [1a2b3c4d]") == CODE
+    for target, code, why in (("M 31 for X", None, "pass --code"), ("M 31 [1a2b3c4d]x", None, "pass --code"),
                               ("M 31", "1a2b3c4", "not a session code"), ("M 31", "1a2b3c4g", "not a session code"),
                               ("M 31 [1a2b3c4d] for X", "ffffffff", "not the code")):
         with pytest.raises(D.DeliveryError, match=why):
@@ -260,6 +266,7 @@ def test_a_zip_that_is_not_the_current_one_is_refused(exported, tmp_path):
     with pytest.raises(D.DeliveryError, match="not a readable zip"):
         D.prepare(config, TARGET, CODE, other)
 
+    out.with_name(D.SUMMARY_FILE).unlink()   # worked out here again
     summary = json.loads(paths.summary_file.read_text())
     paths.summary_file.write_text(json.dumps([{**g, "n_frames": 5} for g in summary]))
     with pytest.raises(D.DeliveryError, match="another stack"):
@@ -449,3 +456,147 @@ def test_run_routine_command(exported, site, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["run_routine.py", "deliver-to-site", TARGET, "--code", CODE, "--yes"])
     run_routine.main()
     assert "Delivered: session" in capsys.readouterr().out and _only(site)["state"] == "closed"
+
+
+# --- night_summary.json, and a machine with only CLIENT DATA -------------------
+
+def _jpeg(path, size=(3000, 1500), noise=False):
+    from PIL import Image
+
+    im = Image.effect_noise(size, 120) if noise else Image.new("RGB", size, (90, 30, 60))
+    im.save(path, "JPEG", quality=100)
+    return path
+
+
+@pytest.fixture
+def elsewhere(tree, tmp_path, monkeypatch):  # noqa: F811
+    """The VPS: a copy of CLIENT DATA, and nothing else of what the pipeline made."""
+    config, paths, *_ = tree
+    _stacked_once(config, paths, tmp_path)
+    out = P.stage_export(config, TARGET, code=CODE)
+    _jpeg(out.with_name(f"{out.stem}_preview.jpg"))
+    data = json.loads(out.with_name(D.SUMMARY_FILE).read_text(encoding="utf-8"))
+    out.with_name(D.SUMMARY_FILE).write_text(json.dumps({**data, "jpeg": f"{out.stem}_preview.jpg"}), encoding="utf-8")
+    root = tmp_path / "vps" / "CLIENT DATA"
+    shutil.copytree(config["client_export"]["output_dir"], root)
+    monkeypatch.setattr(D.jobs, "DEFAULT_JOBS_DIR", tmp_path / "vps" / "jobs")
+    gone = str(tmp_path / "no such disk")
+    vps = {**config, "data_root": gone, "client_export": {**config["client_export"], "output_dir": str(root)}}
+    for key in ("light_base_dir", "calibrated_output_dir", "registered_output_dir"):
+        vps[key] = gone
+    (zip_path,) = root.glob("*/*/*.zip")
+    return vps, zip_path
+
+
+def test_the_export_writes_the_summary_next_to_the_zip(exported, caplog):
+    config, paths, out = exported
+    shared = out.with_name("night_summary.json")
+    expected = {**SUMMARY, "code": None, "jpeg": None, "zip": out.name, "zip_bytes": out.stat().st_size,
+                "totals": {"frames": 8, "kept": 6, "rejected": 2, "integration_s": 1800}}
+    data = json.loads(shared.read_text(encoding="utf-8"))
+    assert {**data, "jpeg": None} == expected
+    assert data["jpeg"] is None or out.with_name(data["jpeg"]).is_file()
+    P.stage_export(config, TARGET, code=CODE.upper())
+    assert json.loads(shared.read_text(encoding="utf-8"))["code"] == CODE
+    before = out.read_bytes()
+    with pytest.raises(D.DeliveryError, match="not a session code"):   # before anything is written
+        P.stage_export(config, TARGET, code="nope")
+    assert out.read_bytes() == before
+
+
+def test_a_summary_that_cannot_be_made_does_not_stop_the_export(exported, monkeypatch, caplog):
+    config, _, out = exported
+
+    def broken(*a):
+        raise D.DeliveryError("no figures")
+
+    monkeypatch.setattr(D, "night_summary", broken)
+    assert P.stage_export(config, TARGET) == out and out.is_file()
+    assert not out.with_name(D.SUMMARY_FILE).exists() and "no figures" in caplog.text   # nor the earlier one
+
+
+def test_adding_to_the_zip_keeps_the_summary_right(exported, tmp_path, monkeypatch):
+    config, paths, out = exported
+    extra = tmp_path / "masterLight_BIN-1_EXPOSURE-300.00s_FILTER-L_bxtc.fits"
+    extra.write_bytes(b"x" * 5000)
+    monkeypatch.setattr(P, "processed_masters", lambda paths: [extra])
+    before = out.stat().st_size
+    P.stage_add_processed(config, TARGET)
+    assert out.stat().st_size != before
+    assert D.prepare(config, TARGET, CODE).summary == SUMMARY
+
+
+def test_a_delivery_from_a_machine_without_the_data(elsewhere, site, monkeypatch, tmp_path):
+    from PIL import Image
+    import io
+
+    config, zip_path = elsewhere
+
+    def local(*a):
+        raise AssertionError("worked out locally")
+
+    monkeypatch.setattr(D, "night_summary", local)
+    plan = D.prepare(config, TARGET)   # the code comes from the file
+    assert (plan.code, plan.zip_path, plan.summary) == (CODE, zip_path, SUMMARY)
+    done = D.deliver(config, plan, sleep=lambda s: None)
+    d = _only(site)
+    assert d["state"] == "closed" and d["summary"] == SUMMARY and list(d["files"].values()) == [zip_path.read_bytes()]
+    ((image, states),) = site.previews
+    assert states == ["open"] and done["preview"]   # sent before closing
+    assert Image.open(io.BytesIO(image)).size == (2000, 1000)
+    assert done["state_file"].startswith(str(tmp_path / "vps" / "jobs")) and not (tmp_path / "no such disk").exists()
+    assert D.prepare(config, TARGET, CODE, zip_path, "Clouds").summary == {**SUMMARY, "notes": "Clouds"}
+
+
+def test_what_is_not_fully_synced_is_refused(elsewhere, site):
+    config, zip_path = elsewhere
+    shared = zip_path.with_name(D.SUMMARY_FILE)
+    text = shared.read_text(encoding="utf-8")
+    data = json.loads(text)
+    for contents, why in ((text[:40], "still syncing"), (json.dumps({**data, "zip_bytes": 1}), "still syncing"),
+                          (json.dumps({**data, "zip": "../x.zip"}), "Can't read"),
+                          (json.dumps({**data, "filters": [{}]}), "damaged"),
+                          (json.dumps({**data, "filters": []}), "no filter"),
+                          (json.dumps({**data, "filters": [{**data["filters"][0], "kept": 5}]}), "another stack"),
+                          (json.dumps({**data, "code": "ffffffff"}), "exported for session ffffffff")):
+        shared.write_text(contents, encoding="utf-8")
+        with pytest.raises(D.DeliveryError, match=why):
+            D.prepare(config, TARGET, CODE)
+    shared.write_text(text, encoding="utf-8")
+    shutil.copytree(zip_path.parent, zip_path.parent.with_name("20200101_recent"))
+    with pytest.raises(D.DeliveryError, match="Several recent exports"):
+        D.prepare(config, TARGET)
+    shutil.rmtree(zip_path.parent.with_name("20200101_recent"))
+    zip_path.unlink()
+    with pytest.raises(D.DeliveryError, match="not found"):
+        D.prepare(config, TARGET)
+    shared.unlink()
+    with pytest.raises(D.DeliveryError, match="No client zip on record"):
+        D.prepare(config, TARGET, CODE)
+
+
+@pytest.mark.parametrize("answers, tries", [([409], 1), ([404], 1), ([500] * 5, 5)])
+def test_a_refused_preview_does_not_stop_the_delivery(elsewhere, site, answers, tries):
+    site.fail["previews"] = answers
+    done = D.deliver(elsewhere[0], D.prepare(elsewhere[0], TARGET), sleep=lambda s: None)
+    assert not done["preview"] and _only(site)["state"] == "closed" and len(site.steps("previews")) == tries
+
+
+def test_an_unreadable_or_missing_preview_does_not_either(elsewhere, site):
+    config, zip_path = elsewhere
+    jpg = zip_path.with_name(f"{zip_path.stem}_preview.jpg")
+    jpg.write_bytes(b"not an image")
+    assert not D.deliver(config, D.prepare(config, TARGET), sleep=lambda s: None)["preview"]
+    jpg.unlink()
+    assert D.prepare(config, TARGET).preview is None and site.steps("previews") == []
+
+
+def test_a_heavy_preview_is_reduced_until_it_fits(tmp_path, monkeypatch):
+    path = _jpeg(tmp_path / "x.jpg", noise=True)
+    before = path.read_bytes()
+    assert len(D.small_jpeg(path)) <= D.MAX_PREVIEW_BYTES
+    monkeypatch.setattr(D, "MAX_PREVIEW_BYTES", 400_000)
+    assert len(D.small_jpeg(path)) <= 400_000 and path.read_bytes() == before
+    monkeypatch.setattr(D, "MAX_PREVIEW_BYTES", 100)
+    with pytest.raises(D.DeliveryError, match="still over"):
+        D.small_jpeg(path)

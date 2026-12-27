@@ -1,4 +1,5 @@
 """Removing client zips older than client_export.cleanup.max_age_days."""
+import json
 import os
 import time
 from datetime import datetime
@@ -21,16 +22,18 @@ def test_old_zips_and_their_thumbnails_go_and_empty_folders_too(tmp_path):
     root = tmp_path / "CLIENT DATA"
     config = {"client_export": {"output_dir": str(root), "cleanup": {"permanent": True}}}
     old, old_thumb = _zip(root, "M31", "20261101_recent", "M31_20261101", 45)
+    summary = old.with_name("night_summary.json")
+    summary.write_text(json.dumps({"version": 1, "zip": old.name}))
     new, new_thumb = _zip(root, "M31", "20261201_recent", "M31_20261201", 3)
     (root / "M31" / "notes.txt").write_text("not a zip")
 
     found = Z.old_zips(config)
-    assert [f["zip"] for f in found] == [old] and found[0]["files"] == [old, old_thumb]
+    assert [f["zip"] for f in found] == [old] and found[0]["files"] == [old, old_thumb, summary]
     assert Z.old_zips(config, days=2)[-1]["zip"] == new
     assert Z.remove(config, dry_run=True)["removed"] == [str(old)] and old.exists()
 
     r = Z.remove(config, by="owner", jobs_dir=tmp_path / "jobs")
-    assert r["removed"] == [str(old)] and r["bytes"] == 200 and r["how"] == "permanently"
+    assert r["removed"] == [str(old)] and r["bytes"] == 200 + len(json.dumps({"version": 1, "zip": old.name})) and r["how"] == "permanently"
     assert not old.exists() and not old_thumb.exists() and not old.parent.exists()
     assert new.exists() and new_thumb.exists() and (root / "M31" / "notes.txt").exists()
     assert Z.last_result(tmp_path / "jobs")["removed"] == [str(old)]

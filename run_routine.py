@@ -333,6 +333,8 @@ def build_parser():
     exp.add_argument("--dataset", metavar="ID", default=None,
                      help="Export an earlier (superseded) set of masters instead of the current one; "
                           "ids from 'run_routine.py datasets -t <target>'")
+    exp.add_argument("--code", help="The SkyShare session's code, for night_summary.json next to the zip "
+                                    "(default: the one in the target's name)")
     exp.add_argument("--like", metavar="LOG", default=None,
                      help="Make an earlier export again, with the settings in its export log (ids from "
                           "'run_routine.py export-logs'); its target and options replace the ones given")
@@ -829,7 +831,7 @@ def main():
         logger.info("Making %s again (exported %s by %s)", Path(log["zip"]).name, log.get("exported"), log.get("by"))
         if note:
             logger.warning(note)
-        out = P.stage_export(config, log["target"], **opts)
+        out = P.stage_export(config, log["target"], code=args.code, **opts)
         logger.info("Client export: %s", out)
     elif cmd == "export-logs":
         from skystack import export_log
@@ -844,7 +846,8 @@ def main():
         out = P.stage_export(config, target, args.raw_lights, args.with_calibration, sessions, args.processed,
                              args.calibrated_lights, args.color_images, args.preview, only_solved=args.only_solved,
                              dataset=args.dataset, include_calibration_frames=args.calibration_frames,
-                             include_rejected=args.rejected, separate_rejected=args.separate_rejected)
+                             include_rejected=args.rejected, separate_rejected=args.separate_rejected,
+                             code=args.code)
         logger.info("Client export: %s", out)
     elif cmd == "datasets":
         from skystack import datasets

@@ -1947,17 +1947,23 @@ def stage_export(
     include_calibration_frames: Optional[bool] = None,
     include_rejected: Optional[bool] = None,
     separate_rejected: Optional[bool] = None,
+    code: Optional[str] = None,
 ) -> Path:
     """The client zip in <output_dir>/<target>/, and next to it, unzipped, a colour
-    image to use as the thumbnail (<zip name>_preview.jpg; preview: auto | none | a name).
+    image to use as the thumbnail (<zip name>_preview.jpg; preview: auto | none | a name)
+    and night_summary.json, for deliver-to-site on a machine without the frames (code: the
+    session's, if it isn't in the target's name).
 
     dataset: the id of a superseded set of masters (skystack/datasets.py) to export
     instead of the current ones, with the frames they were stacked from as the "kept"
     frames. Colour images and post-processed masters belong to the current masters, so
     they're left out (a redo's set keeps its own corrected masters); no thumbnail."""
+    from skystack import site_delivery
     from skystack.client_export import export_client_zip
     from skystack.color import color_files
 
+    if code:
+        site_delivery.session_code(target, code)   # a wrong one: said before the long part
     paths = TargetPaths.from_config(config, target)
     cfg = dict(config.get("client_export", {}) or {})
     for s in dark_status(config, target)["stacks"]:
@@ -2008,6 +2014,7 @@ def stage_export(
     )
     _log_export(config, target, out_zip, extra, sessions, include_processed, include_color,
                 preview or cfg.get("preview", "auto"), masters + processed, manifest, stack_id=stack_id)
+    thumb = _write_preview(paths, target, out_zip, preview or cfg.get("preview", "auto"), masters=masters)
     _record(paths, "export", {"zip": str(out_zip), "stack_id": stack_id, "raw_lights": extra["raw_mode"],
                               "n_raw": len(extra["raw_lights"]),
                               "calibrated_lights": extra["calibrated_mode"],
@@ -2017,10 +2024,8 @@ def stage_export(
                               "n_calibration_masters": len(extra["calibration_masters"]),
                               "n_calibration_frames": sum(map(len, extra["calibration_frames"].values())),
                               "n_rejected": extra["n_rejected"], "separate_rejected": extra["separate_rejected"],
-                              "preview": str(_write_preview(paths, target, out_zip,
-                                                            preview or cfg.get("preview", "auto"),
-                                                            masters=masters) or "")
-                              or None})
+                              "preview": str(thumb) if thumb else None})
+    site_delivery.write_shared_summary(paths, out_zip, code, thumb)
     return out_zip
 
 
@@ -2190,6 +2195,7 @@ def stage_add_processed(
     rebuilding it (default: the last export on record for the target).
     Files already in the zip under the same name are replaced."""
     from skystack.client_export import add_to_client_zip
+    from skystack.site_delivery import refresh_shared_summary
 
     paths = TargetPaths.from_config(config, target)
     cfg = dict(config.get("client_export", {}) or {})
@@ -2207,6 +2213,7 @@ def stage_add_processed(
     added = add_to_client_zip(zip_path, target, processed, folder="processed",
                               master_format=cfg.get("master_format", "fits"),
                               compress=bool(cfg.get("compress", True)))
+    refresh_shared_summary(zip_path)
     export = dict(state.get("export") or {})
     if Path(export.get("zip", "")) == zip_path:
         export["n_processed"] = len(processed)
