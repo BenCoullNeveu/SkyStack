@@ -348,6 +348,19 @@ def build_parser():
     rm.add_argument("--yes", action="store_true", help="Don't ask for confirmation")
     addp = add("add-processed", "Add the post-processed masters to the existing client zip", sessions=False)
     addp.add_argument("--zip", type=Path, help="Client zip to update (default: the target's last export)")
+    dts = add("deliver-to-site", "Send the target's client zip and the night's summary to the SkyShare site "
+              "(site_delivery.base_url; key in the OPS_KEY_SKYSTACK environment variable)", target=False, sessions=False)
+    # no default target, unlike the other commands: this one shows files to a client
+    dts.add_argument("target", help='Target folder name, e.g. "M 31 [1a2b3c4d] for First Last"')
+    dts.add_argument("--code", help="Session code (default: the one in the target's name)")
+    dts.add_argument("--zip", type=Path, help="Client zip to send (default: the target's last export)")
+    dts.add_argument("--notes", help="A note for the client, with the summary")
+    dts.add_argument("--replace", action="store_true", help="Replace what the client already received")
+    dts.add_argument("--continue-open", action="store_true",
+                     help="Use a delivery left open on the site that this machine has no record of "
+                          "(check in the site's admin that it holds no file)")
+    dts.add_argument("--dry-run", action="store_true", help="Only show what would be sent (no network)")
+    dts.add_argument("--yes", action="store_true", help="Don't ask for confirmation")
     share = add("share-masters", "Copy the XISF masters to personal_share_dir/<target> (e.g. Dropbox TO PROCESS)",
                 sessions=False)
     add_export_args(share)
@@ -796,6 +809,15 @@ def main():
     elif cmd == "continuum":
         from skystack.continuum import stage_continuum
         stage_continuum(config, target, star_removal=args.star_removal, channels=args.channels)
+    elif cmd == "deliver-to-site":
+        from skystack import site_delivery
+        try:
+            for line in site_delivery.command(config, target, args.code, args.zip, args.notes, replace=args.replace,
+                                              continue_open=args.continue_open, dry_run=args.dry_run,
+                                              confirmed=args.yes):
+                print(line)
+        except site_delivery.DeliveryError as e:
+            raise SystemExit(f"Not delivered: {e}")
     elif cmd == "add-processed":
         info = P.stage_add_processed(config, target, args.zip)
         logger.info("Added %d post-processed masters to %s", len(info["added"]), info["zip"])

@@ -152,6 +152,21 @@ at a time because all PixInsight work shares one set of control files.
 Settings live under `registered_output_dir`, `measurement`, `platesolve`, `registration`,
 `remote_triage`, `stacking`, `postprocess`, `continuum`, `color_image` and `client_export` in [config.yaml](config.yaml).
 
+## Delivering to the SkyShare site
+
+`python run_routine.py deliver-to-site "M 31 [1a2b3c4d] for First Last"` sends the target's last client zip and
+the night's summary (kept, rejected, exposure and integration per filter) to the SkyShare site
+([skystack/site_delivery.py](skystack/site_delivery.py)). It runs only by hand and changes nothing in the pipeline.
+Closing the delivery shows the files to the client and marks the night delivered, so it asks first (`--yes` to skip).
+
+- Set the key in the `OPS_KEY_SKYSTACK` environment variable (never in config.yaml). The site is
+  `site_delivery.base_url`, or the `SITE_BASE_URL` environment variable.
+- The session code is read from the target's name; `--code 1a2b3c4d` gives it for a target named otherwise.
+- `--dry-run` shows what would be sent, without any network call. `--zip` sends another zip, `--replace` replaces
+  what the client already has, `--notes` adds a note.
+- After a cut, run the same command again: it carries on from the last part sent (progress is in
+  `<data_root>/LOGS/site_deliveries/`; don't delete it while a delivery is open).
+
 ## Folder layout
 
 With `data_root` set in config.yaml ([skystack/layout.py](skystack/layout.py)):
@@ -336,7 +351,7 @@ Notes:
 - Packages (example): astropy, numpy, matplotlib, pandas, pyyaml
 Install with pip, e.g.:
 ```sh
-pip install astropy xisf numpy matplotlib pandas pyyaml
+pip install astropy xisf numpy matplotlib pandas pyyaml requests
 ```
 
 ## Usage
