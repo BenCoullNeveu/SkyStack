@@ -5,6 +5,7 @@ import sys
 import logging
 from astro_utils.config_loader import load_config
 from astro_utils.file_ops import safe_move, ensure_local, cleanup_subdirs, move_with_retry
+from skystack import layout
 
 config_path = Path(__file__).parent / "config.yaml"
 config = load_config(config_path)
@@ -39,13 +40,14 @@ def transfer_files(source: Path,
                    delete_after_transfer: bool,
                    cleanup_sources: bool,
                    specific_dir_keywords: list[str]):
-    """Move files from source to dest. Skips duplicates."""
+    """Move files from source to dest. A file that already exists at dest is replaced
+    (it's left from a transfer that didn't finish), except with reverse_transfer."""
     if not source.exists():
         logger.error(f"Source directory does not exist: {source}")
         sys.exit(1)
     dest.mkdir(parents=True, exist_ok=True)
 
-    count = 0
+    count = replaced = 0
     for subdir in subdirs:
         subdir_path = source / subdir
         if not subdir_path.exists() or not subdir_path.is_dir():
@@ -58,26 +60,39 @@ def transfer_files(source: Path,
             if specific_dir_keywords is None or all(keyword in file.parts for keyword in specific_dir_keywords):
                 if file.is_file():
                     rel_path = file.relative_to(source)
-                    dest_file = dest / rel_path
+                    # data_root layout: LIGHT/<target>/... -> Data|Client Data/<target>/LIGHT/...,
+                    # FLAT|DARK|BIAS/... -> Calibration/<kind>/... (see skystack/layout.py)
+                    dest_file = (dest / rel_path if REVERSE_TRANSFER or layout.legacy(config)
+                                 else layout.transfer_destination(config, rel_path))
                     dest_file.parent.mkdir(parents=True, exist_ok=True)
 
                     # Print directory header if we’re in a new first-level directory
                     if rel_path.parts[0] != last_parent:
                         last_parent = rel_path.parts[0]
 
-                    if dest_file.exists():
+                    # Still in Dropbox but already here: the earlier transfer didn't finish (a
+                    # completed one deletes the Dropbox copy), so the Dropbox file replaces it.
+                    # Not when sending back to Dropbox (reverse_transfer): that keeps what's there.
+                    replacing = dest_file.exists()
+                    if replacing and REVERSE_TRANSFER:
                         logger.info(f"    ├── {rel_path.name} (skipped; exists)")
                         continue
 
                     move_with_retry(file, dest_file, delete_after_transfer, retries=3)
-                    logger.info(f"    ├── {rel_path.name}")
+                    if replacing:
+                        logger.warning(f"    ├── {rel_path.name} (replaced an incomplete earlier transfer: "
+                                       f"{dest_file})")
+                        replaced += 1
+                    else:
+                        logger.info(f"    ├── {rel_path.name}")
                     count += 1
                 
         # After moving files, remove the subdirectory if empty
         if cleanup_sources:
             cleanup_subdirs(source, subdirs)
                 
-    logger.info(f"\n  >>> Transfer complete. {count} files moved.\n")
+    logger.info(f"\n  >>> Transfer complete. {count} files moved"
+                + (f" ({replaced} replaced an incomplete earlier copy)" if replaced else "") + ".\n")
 
 
 def main():

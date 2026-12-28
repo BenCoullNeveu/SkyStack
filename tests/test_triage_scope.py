@@ -79,3 +79,56 @@ def test_retriage_moves_only_frames_whose_decision_changed(wbpp_target, tmp_path
 def test_triage_all_argv():
     assert jobs.pipeline_argv("triage", "M 31", local=True, triage_scope="all") == [
         "triage", "-t", "M 31", "--all", "--local"]
+
+
+def test_pages_can_start_from_earlier_decisions(wbpp_target, tmp_path):
+    config, paths = wbpp_target
+    first = P.stage_triage_send(config, TARGET, deliver=False, scope="all")
+    keys = list(json.loads(open(first["manifest"]).read())["frames"])
+    old = paths.triage_dir / "decisions" / "old.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text(json.dumps({"format": "SkyStack triage decisions", "session_id": first["session_id"],
+                               "reviewer": "pal", "created_utc": "2026-08-25T10:00:00Z",
+                               "discarded": keys[:2], "metric_cuts": {"L · 300s": {"fwhm": 3.0}}}))
+    (paths.triage_dir / "decisions" / "junk.json").write_text("{}")
+
+    (listed,) = P.decision_files(paths)
+    assert (listed["path"], listed["reviewer"], listed["rejected"], listed["cuts"]) == (old, "pal", 2, 1)
+
+    second = P.stage_triage_send(config, TARGET, deliver=False, scope="all", preload=old)
+    html = open(second["package"], encoding="utf-8").read()
+    assert '"preload":{"format":"SkyStack triage decisions"' in html and '"reviewer":"pal"' in html
+    with pytest.raises(ValueError, match="not a SkyStack triage decisions file"):
+        P.stage_triage_send(config, TARGET, deliver=False, scope="all", preload=paths.triage_dir / "decisions" / "junk.json")
+    argv = jobs.pipeline_argv("triage", "M 31", web=True, preload=old)
+    assert argv[argv.index("--preload") + 1] == str(old) and "--web" in argv
+
+
+def test_triage_todo_lists_pending_and_unapplied(tree):
+    from skystack import pipeline as P
+    config, paths, *_ = tree
+    assert P.triage_todo(config, [TARGET, "Nowhere"]) == []
+    paths.registered_dir.mkdir(parents=True, exist_ok=True)
+    (paths.registered_dir / f"LIGHT_L_{TARGET}_300.00s_2025-01-01_0000__02012025_c_r.fits").write_bytes(b"x")
+    todo = P.triage_todo(config, [TARGET])
+    assert todo == [{"target": TARGET, "pending": 1, "sent": None}]
+    P._record(paths, "triage", {"mode": "remote", "applied": False})
+    assert P.triage_todo(config, [TARGET])[0]["sent"]
+    P._record(paths, "triage", {"mode": "remote", "applied": True})
+    assert P.triage_todo(config, [TARGET])[0]["sent"] is None
+
+
+def test_triage_todo_ignores_frames_already_stacked(tree):
+    import os
+    config, paths, *_ = tree
+    paths.registered_dir.mkdir(parents=True, exist_ok=True)
+    frame = paths.registered_dir / f"LIGHT_L_{TARGET}_300.00s_2025-01-01_0000__02012025_c_r.fits"
+    frame.write_bytes(b"x")
+    paths.master_dir.mkdir(parents=True)
+    master = paths.master_dir / "masterLight_BIN-1_EXPOSURE-300.00s_FILTER-L.xisf"
+    master.write_bytes(b"m")
+    os.utime(frame, (1_000_000, 1_000_000))   # registered long before the master was stacked
+    assert P.triage_todo(config, [TARGET]) == []
+    os.utime(frame, None)
+    os.utime(master, (1_000_000, 1_000_000))  # a new frame since the last stack
+    assert P.triage_todo(config, [TARGET])[0]["pending"] == 1

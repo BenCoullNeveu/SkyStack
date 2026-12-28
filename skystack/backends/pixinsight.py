@@ -53,6 +53,7 @@ class PixInsightBackend:
         # auto | on | off -- see astro_utils.pixinsight_cli.decide_gpu
         self._gpu_mode = config.get("pixinsight_gpu", "auto")
         self._gpu_min_free_mb = int(config.get("pixinsight_gpu_min_free_mb", 2048))
+        self._cuda_cache_mb = int(config.get("pixinsight_cuda_cache_mb", 4096))
         self._process = None
 
     def start(self) -> None:
@@ -61,7 +62,11 @@ class PixInsightBackend:
         use_gpu, why = decide_gpu(self._gpu_mode, self._gpu_min_free_mb)
         (logger.info if use_gpu else logger.warning)(
             "PixInsight GPU acceleration %s: %s", "on" if use_gpu else "off", why)
-        self._process = launch_pixinsight(instance=self._instance, use_gpu=use_gpu)
+        if use_gpu:
+            logger.info("CUDA kernel cache for this instance: %d MB (the first GPU run after a driver or "
+                        "PixInsight update compiles kernels once and can take several minutes)", self._cuda_cache_mb)
+        self._process = launch_pixinsight(instance=self._instance, use_gpu=use_gpu,
+                                          cuda_cache_bytes=self._cuda_cache_mb * 1024 ** 2)
 
     def stop(self) -> None:
         if self._process is None:
@@ -130,6 +135,7 @@ class PixInsightBackend:
             output_dir,
             postfix=postfix,
             distortion_correction=params.get("distortion_correction", True),
+            drizzle_data=params.get("drizzle_data", False),
             instance=self._instance,
             timeout_s=params.get("timeout_s", max(self._timeout_s, 7200)),
         )

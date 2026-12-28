@@ -139,3 +139,12 @@ def test_discord_failure_does_not_raise(tmp_path, monkeypatch):
     pkg = tmp_path / "pkg.html"
     pkg.write_text("x")
     assert delivery.deliver_package(pkg, {}, "M 31", 1, "sid")["discord"].startswith("failed")
+
+
+def test_frame_info_gives_the_observing_night(tmp_path):
+    from skystack.triage import _frame_info
+    from tests.test_pipeline import _write
+    after_midnight = _write(tmp_path / "a.fits", FILTER="L", EXPTIME=300.0, **{"DATE-OBS": "2026-10-21T01:30:00"})
+    evening = _write(tmp_path / "b.fits", FILTER="L", EXPTIME=300.0, **{"DATE-OBS": "2026-10-20T23:00:00"})
+    assert _frame_info(after_midnight)["night"] == _frame_info(evening)["night"] == "2026-10-20"
+    assert _frame_info(tmp_path / "missing.fits")["night"] is None

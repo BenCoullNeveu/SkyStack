@@ -178,9 +178,10 @@ def _is_under_named_dir(path: Path, name: str) -> bool:
 
 def compute_target_stats(
     target_name: str,
-    light_base_dir: Path,
-    calibrated_base_dir: Path,
-    registered_base_dir: Path,
+    light_base_dir: Optional[Path] = None,
+    calibrated_base_dir: Optional[Path] = None,
+    registered_base_dir: Optional[Path] = None,
+    paths=None,
 ) -> Dict[str, Any]:
     """
     Compute one target's aggregate status purely from directory listings
@@ -216,7 +217,13 @@ def compute_target_stats(
         "stacked_masters": 0,
     }
 
-    target_dir = Path(light_base_dir) / target_name
+    from skystack.pipeline import TargetPaths, stacked_masters
+
+    if paths is None:   # the older layout: <base>/<target> for each of the three
+        paths = TargetPaths(target=target_name, light_dir=Path(light_base_dir) / target_name,
+                            calibrated_dir=Path(calibrated_base_dir) / target_name,
+                            root=Path(registered_base_dir) / target_name, legacy=True)
+    target_dir = paths.light_dir
     if target_dir.exists():
         light_files = [p for p in target_dir.rglob("*.fits") if p.is_file()]
         stats["total_lights"] = len(light_files)
@@ -234,7 +241,7 @@ def compute_target_stats(
             stats["blink_yield_pct"] = round(100.0 * stats["blinked_lights"] / reviewed, 1)
         stats["nights"] = sum(1 for d in target_dir.iterdir() if d.is_dir())
 
-    calib_dir = Path(calibrated_base_dir) / target_name
+    calib_dir = paths.calibrated_dir
     if calib_dir.exists():
         stats["calibrated_frames"] = sum(
             1
@@ -273,7 +280,7 @@ def compute_target_stats(
                                     masters.add(v)
                 stats["calibration_frames_used"] = len(masters)
 
-    reg_dir = Path(registered_base_dir) / target_name
+    reg_dir = paths.root
     if reg_dir.exists():
         def _count_images(d: Path) -> int:
             if not d.exists():
@@ -286,19 +293,18 @@ def compute_target_stats(
         # run_routine.py's pipeline triages *registered* frames and moves the
         # survivors to REGISTERED/<target>/BLINKED/ (rejects to REJECTED/),
         # so those still count as registered, and BLINKED/ counts as kept.
-        registered_blinked = _count_images(reg_dir / "BLINKED")
+        registered_blinked = _count_images(paths.blinked_dir)
         stats["registered_frames"] = (
-            _count_images(reg_dir / "registered")
+            _count_images(paths.registered_dir)
             + registered_blinked
-            + _count_images(reg_dir / "REJECTED")
+            + _count_images(paths.rejected_dir)
         )
+        if not paths.legacy:   # kept frames whose files WORK/ cleanup removed still count
+            from skystack import ledger
+            stats["registered_frames"], registered_blinked = ledger.counts_with_cleaned(
+                paths, stats["registered_frames"], registered_blinked)
         stats["calibrated_blinked_frames"] += registered_blinked
-
-        master_subdir = reg_dir / "master"
-        if master_subdir.exists():
-            stats["stacked_masters"] = sum(
-                1 for p in master_subdir.glob("masterLight*") if p.is_file()
-            )
+        stats["stacked_masters"] = len(stacked_masters(paths))
 
     if stats["total_lights"] > 0:
         stats["true_yield_pct"] = round(
@@ -470,6 +476,22 @@ class SkyStackDatabase:
             )
         """)
 
+        # Which raw LIGHT each calibrated frame came from. Frame names repeat
+        # across sessions (N.I.N.A. restarts its counter), so the raw name
+        # alone doesn't identify a frame; its calibrated stem does.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS frame_index (
+                target TEXT NOT NULL,
+                frame_key TEXT NOT NULL,
+                raw_path TEXT NOT NULL,
+                calibrated_path TEXT NOT NULL,
+                date_obs TEXT,
+                recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (target, frame_key)
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_frame_index_raw ON frame_index(raw_path)")
+
         # Lightweight migration for databases created before a column was
         # added -- CREATE TABLE IF NOT EXISTS above won't alter an existing
         # table, so patch it in place instead of requiring a manual rebuild.
@@ -492,9 +514,24 @@ class SkyStackDatabase:
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_master_type ON master_calibrations(frame_type)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_logs_target ON processing_logs(target_id)")
 
+        self._rekey_frame_metrics(cursor)
         self.conn.commit()
         self.close()
         logger.info("Database schema initialized successfully")
+
+    @staticmethod
+    def _rekey_frame_metrics(cursor) -> None:
+        """Older rows were keyed by the raw frame name, which isn't unique across
+        sessions; re-key them by their calibrated stem (see skystack.pipeline.frame_key)."""
+        from skystack.pipeline import frame_key
+
+        rows = cursor.execute("SELECT target, raw_stem, file_path FROM frame_metrics "
+                              "WHERE instr(raw_stem, '__') = 0").fetchall()   # old-style keys only
+        for target, old, file_path in rows:
+            new = frame_key(Path(file_path))
+            if new != old:
+                cursor.execute("UPDATE OR IGNORE frame_metrics SET raw_stem = ? WHERE target = ? AND raw_stem = ?",
+                               (new, target, old))
 
     # ============== Target Operations ==============
 
@@ -564,6 +601,21 @@ class SkyStackDatabase:
         )
         self.conn.commit()
         return target_id
+
+    def refresh_targets(self, config: Dict[str, Any]) -> int:
+        """Scan every target (either layout, see skystack/layout.py) and upsert its stats."""
+        from skystack import layout
+        from skystack.pipeline import TargetPaths
+
+        if layout.legacy(config):
+            return self.refresh_all_targets(
+                Path(config["light_base_dir"]), Path(config["calibrated_output_dir"]),
+                Path(config.get("registered_output_dir") or config["masters_dir"]))
+        names = layout.target_names(config)
+        for name in names:
+            self.upsert_target_stats(name, compute_target_stats(name, paths=TargetPaths.from_config(config, name)))
+        logger.info(f"Refreshed stats for {len(names)} targets")
+        return len(names)
 
     def refresh_all_targets(
         self,
@@ -753,14 +805,15 @@ class SkyStackDatabase:
         """Masters as a DataFrame with the same columns as the old
         master_index.parquet, for calibrate_images.find_best_masterv2."""
         import pandas as pd
-        from astro_utils.fits_helpers import MASTER_INDEX_COLUMNS
+        from astro_utils.fits_helpers import MASTER_INDEX_COLUMNS, master_night
 
         rows = [
             {
                 "path": r["file_path"],
                 "fmt": Path(r["file_path"]).suffix.lower().lstrip("."),
                 "type": r["frame_type"],
-                "date": r["obs_date"],
+                # the night in the file name (rows synced before that rule held the header date)
+                "date": master_night(Path(r["file_path"])) or r["obs_date"],
                 "filter": r["filter_name"],
                 "gain": r["gain"],
                 "offset": r["offset"],
@@ -797,6 +850,28 @@ class SkyStackDatabase:
         )
         self.conn.commit()
         return len(rows)
+
+    def record_frames(self, target: str, rows: List[Dict[str, Any]]) -> None:
+        """rows: {"frame_key", "raw_path", "calibrated_path", "date_obs"}."""
+        self.conn.executemany(
+            "INSERT OR REPLACE INTO frame_index (target, frame_key, raw_path, calibrated_path, date_obs) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [(target, r["frame_key"], str(r["raw_path"]), str(r["calibrated_path"]), r.get("date_obs"))
+             for r in rows],
+        )
+        self.conn.commit()
+
+    def frame_index(self, target: str) -> Dict[str, Dict[str, Any]]:
+        """{frame_key: row} for the target."""
+        return {r["frame_key"]: dict(r) for r in self.conn.execute(
+            "SELECT * FROM frame_index WHERE target = ?", (target,))}
+
+    def delete_frame_metrics(self, target: str, keys) -> int:
+        keys = list(keys)
+        cur = self.conn.executemany("DELETE FROM frame_metrics WHERE target = ? AND raw_stem = ?",
+                                    [(target, k) for k in keys])
+        self.conn.commit()
+        return cur.rowcount if cur.rowcount is not None else 0
 
     def measured_stems(self, target: str) -> set:
         return {r[0] for r in self.conn.execute(
@@ -851,12 +926,8 @@ if __name__ == "__main__":
     from astro_utils.config_loader import load_config
 
     config = load_config(Path(__file__).parent / "config.yaml")
-    light_base_dir = Path(config.get("light_base_dir"))
-    calibrated_base_dir = Path(config.get("calibrated_output_dir"))
-    registered_base_dir = Path(config.get("masters_dir"))
-
     with SkyStackDatabase(Path(__file__).parent / "skystack.db") as db:
-        n = db.refresh_all_targets(light_base_dir, calibrated_base_dir, registered_base_dir)
+        n = db.refresh_targets(config)
         print(f"Refreshed {n} targets.")
         for t in db.get_all_targets():
             print(

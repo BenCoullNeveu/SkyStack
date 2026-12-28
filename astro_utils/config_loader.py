@@ -17,4 +17,5 @@ def load_config(config_path="config.yaml"):
         raise FileNotFoundError(f"Config file not found: {config_file}")
     with open(config_file, "r") as f:
         config = yaml.safe_load(f) or {}
-        return _normalize_value(config)
+    from skystack.layout import derive   # data_root -> the calibration folder keys
+    return derive(_normalize_value(config))

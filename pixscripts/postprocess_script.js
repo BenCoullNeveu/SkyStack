@@ -63,6 +63,8 @@ function processOne(item, steps) {
         throw new Error("Could not open " + item.input);
     }
     let win = windows[0];
+    // a master can hold its rejection maps as further images: only the first is wanted
+    for (let i = 1; i < windows.length; ++i) windows[i].forceClose();
     try {
         for (let i = 0; i < steps.length; ++i) {
             Console.writeln("  " + steps[i].name + " (" + steps[i].process + ")");

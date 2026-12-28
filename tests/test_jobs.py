@@ -43,6 +43,16 @@ def test_argv_is_accepted_by_run_routines_parser(tmp_path):
         jobs.pipeline_argv("finish", "M 31", decisions=[tmp_path / "d.json"], export=True,
                            raw_lights="all", with_calibration=True),
         jobs.pipeline_argv("export", "M 31", raw_lights="none", with_calibration=False),
+        jobs.pipeline_argv("export", "M 31", calibrated_lights="kept", with_calibration=True, processed=False),
+        jobs.pipeline_argv("share-masters", "M 31", raw_lights="all", calibrated_lights="kept",
+                           with_calibration=True, processed=True),
+        jobs.pipeline_argv("finish", "M 31", decisions=[tmp_path / "d.json"], calibrated_lights="all",
+                           color=True, color_images=False),
+        jobs.pipeline_argv("run", "M 31", color=True, color_images=True),
+        jobs.pipeline_argv("share-masters", "M 31", color_images=True),
+        jobs.pipeline_argv("export", "M 31", raw_lights="all", only_solved=False),
+        jobs.pipeline_argv("share-masters", "M 31", raw_lights="all", only_solved=True),
+        jobs.pipeline_argv("finish", "M 31", decisions=[tmp_path / "d.json"], only_solved=False),
         jobs.pipeline_argv("register", "M 31", force=True),
     ):
         run_routine.build_parser().parse_args(argv)  # raises SystemExit if not
@@ -96,13 +106,13 @@ def test_cancel_never_kills_the_dashboard_while_a_job_is_starting(tmp_path):
 
 def test_exec_records_exit_code_and_output(tmp_path, monkeypatch):
     script = tmp_path / "fake_routine.py"
-    script.write_text("import sys; print('stage output', sys.argv[1:]); sys.exit(3)")
+    script.write_text("import sys; print('stage output', sys.argv[1:]); sys.exit(4)")
     monkeypatch.setattr(jobs, "RUN_ROUTINE", script)
     _fake_job(tmp_path / "jobs")
 
-    assert jobs._exec("j1", tmp_path / "jobs") == 3
+    assert jobs._exec("j1", tmp_path / "jobs") == 4
     job = jobs.read_job("j1", tmp_path / "jobs")
-    assert job["status"] == "failed" and job["returncode"] == 3 and job["pid"] == psutil.Process().pid
+    assert job["status"] == "failed" and job["returncode"] == 4 and job["pid"] == psutil.Process().pid
     assert "stage output ['stack', '-t', 'M 31']" in jobs.read_log(job)
 
 
@@ -117,3 +127,28 @@ def test_detached_job_runs_to_completion(tmp_path):
     assert done["status"] == "succeeded", jobs.read_log(done)
     assert '"target": "__no_such_target__"' in jobs.read_log(done)
     assert [j["id"] for j in jobs.list_jobs(tmp_path / "jobs", target="__no_such_target__")] == [job["id"]]
+
+
+def test_exit_3_means_a_decision_is_needed(tmp_path, monkeypatch):
+    script = tmp_path / "fake_routine.py"
+    script.write_text("import sys; sys.exit(3)")   # run_routine.DECISION_EXIT
+    monkeypatch.setattr(jobs, "RUN_ROUTINE", script)
+    _fake_job(tmp_path / "jobs")
+    assert jobs._exec("j1", tmp_path / "jobs") == 3
+    assert jobs.read_job("j1", tmp_path / "jobs")["status"] == "needs_decision"
+
+
+def test_pipeline_argv_keep_xisf():
+    from skystack import jobs
+    assert "--keep-xisf" in jobs.pipeline_argv("color", "T", keep_xisf=True)
+    assert "--no-keep-xisf" in jobs.pipeline_argv("color", "T", keep_xisf=False)
+    assert not any("xisf" in a for a in jobs.pipeline_argv("color", "T"))
+
+
+def test_regroup_argv(tmp_path):
+    f = tmp_path / "frames.json"
+    assert jobs.pipeline_argv("split-target", "S", ["x"], into="S 2", frames_file=f, client=False, note="n") == \
+        ["split-target", "-t", "S", "--into", "S 2", "--note", "n", "--frames-file", str(f), "--own"]
+    assert jobs.pipeline_argv("combine-targets", "C", into="S", mode="copy") == \
+        ["combine-targets", "-t", "C", "--into", "S", "--mode", "copy"]
+    assert jobs.pipeline_argv("undo-regroup", "C", op_id="abc") == ["undo-regroup", "-t", "C", "--op", "abc"]

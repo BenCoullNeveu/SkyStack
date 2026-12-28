@@ -90,7 +90,7 @@ def test_metric_cut_rejects_are_applied_and_recorded(tree, tmp_path):
     assert (summary["kept"], summary["rejected"], summary["metric_rejected"]) == (5, 3, 2)
     state = P.load_state(paths)["triage"]
     assert state["metric_rejected"] == 2 and state["metric_cuts"][0]["cuts"] == {"L · 300s": {"fwhm": 3.0}}
-    assert len(list(paths.rejected_dir.iterdir())) == 3
+    assert len(list(paths.rejected_dir.glob("*.fits"))) == 3
 
 
 def _post(url, payload):

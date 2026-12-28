@@ -70,11 +70,13 @@ def ensure_dir(path: Path):
     return path
 
 def get_target_name(path:Path):
-    """get the target name from the path. 
-    Assume the target name is the child directory name of `LIGHT`."""
+    """get the target name from the path: the folder holding `LIGHT` in the
+    Data/<target>/LIGHT/... layout, else the child directory name of `LIGHT`."""
     path = Path(path)
     if "LIGHT" in path.parts:
         light_index = path.parts.index("LIGHT")
+        if light_index >= 2 and path.parts[light_index - 2] in ("Data", "Client Data"):
+            return path.parts[light_index - 1]
         if light_index + 1 < len(path.parts):
             return path.parts[light_index + 1]
     raise ValueError(f"Path {path} does not contain 'LIGHT' directory or has no child directory after it.")
@@ -146,10 +148,16 @@ def remove_file_with_retry(file_path: Path, retries=3):
                 raise
             
 def move_with_retry(src: Path, dst: Path, delete_after_transfer: bool, retries=3):
+    """Copy src to dst (replacing any existing dst), then delete src if asked.
+    The copy goes to '<dst>.part' first and is renamed when complete, so an
+    interrupted transfer never leaves a partial file under the real name."""
+    dst = Path(dst)
+    part = dst.with_name(dst.name + ".part")
     for attempt in range(retries):
         try:
             ensure_local(src)
-            shutil.copy2(src, dst)
+            shutil.copy2(src, part)
+            os.replace(part, dst)
             if delete_after_transfer:
                 remove_file_with_retry(src)
             return

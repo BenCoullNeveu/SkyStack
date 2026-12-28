@@ -43,8 +43,12 @@ groups = group_by_settings(BASE_DIR, group_params)
 
 logger.debug(f"Found {len(groups)} groups of dark frames.")
 
+def seconds(v) -> str:
+    return f"{float(v):g}"   # 300 -> "300", 0.5 -> "0.5" (short darks for flats; int() made "0")
+
+
 master_name_fmt = {
-    HEADER_EXPTIME_KEY: (int, "s"),
+    HEADER_EXPTIME_KEY: (seconds, "s"),
     HEADER_TEMPERATURE_KEY: (int, "C"),
     HEADER_GAIN_KEY: (int, "gain")
 }

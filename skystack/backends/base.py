@@ -60,7 +60,9 @@ class ProcessingBackend(Protocol):
         """Register `lights` onto `reference`'s geometry.
 
         Returns {input light: registered output} for every frame that
-        registered successfully; frames that failed are left out.
+        registered successfully; frames that failed are left out. With
+        drizzle_data=True, each output also gets drizzle data next to it
+        (same name, .xdrz).
         """
         ...
 
@@ -72,9 +74,13 @@ class ProcessingBackend(Protocol):
     ) -> List[Dict[str, Any]]:
         """Normalize and integrate already-registered lights, one master per group.
 
-        Each group is {"name", "files", "output_path", "rejection"}. Returns
-        one {"name", "status": "ok"|"error", "output_path"|"error"} dict per
-        group; one group failing must not stop the others.
+        Each group is {"name", "files", "output_path", "rejection"} plus
+        optional "local_normalization" (bool), "weighting" ("psf_signal" |
+        "none" | "csv" with "weights": {file: weight}) and "drizzle"
+        ({"files": [.xdrz per file], "output_path", "scale", "drop_shrink",
+        "kernel"}). Returns one {"name", "status": "ok"|"error",
+        "output_path"|"error", "drizzle_path"?} dict per group; one group
+        failing must not stop the others.
         """
         ...
 
