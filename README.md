@@ -260,6 +260,21 @@ devices can't change it). Other devices must enter it to restart. It's stored as
 After a restart the page that asked for it reloads itself; every other open dashboard page (other devices and
 tabs) is prompted to reload ([skystack/restart_notice.py](skystack/restart_notice.py)).
 
+### Testing a branch (the Test page)
+
+The **Test** page (owner only; the restart password is asked of other devices) runs the server on another git
+branch, e.g. a feature branch before it's merged into main: pick it, then **Switch to … and restart**. It lists
+the branches on this PC and on GitHub (**Check GitHub for branches** fetches new ones), how far each is from
+main, and whether it has the Test page. The same button updates the current branch when GitHub has new commits
+for it. A running job must finish first. Uncommitted changes go along to the other branch, or stop the switch
+where they'd clash with it; the branch's own `config.yaml` applies while it runs.
+
+The old server process does the switch ([skystack/branches.py](skystack/branches.py)): `git switch`, a
+fast-forward from GitHub, a check that the branch's dashboard renders, then a restart. If the check fails or the
+new server doesn't come up within 2 minutes, it switches back and restarts on the previous branch. The page
+shows the last switch and its log (`pipeline_jobs/branch_switch.json`). A branch made before the Test page
+existed can't switch back from the dashboard: on this PC, `git switch main`, then **Restart server**.
+
 ## Remote access (collaborators over Tailscale)
 
 **Sign-in.** Everyone except the server PC itself signs in with a SkyStack account (dashboard > **Users**, on the

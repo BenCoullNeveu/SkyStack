@@ -121,9 +121,11 @@ def write_heartbeat(started: str, heartbeat: Path = HEARTBEAT) -> bool:
 
 
 def request_restart(visitor, password: Optional[str] = None, request: Path = RESTART_REQUEST,
-                    admin_file: Path = ADMIN_FILE, heartbeat: Path = HEARTBEAT) -> None:
+                    admin_file: Path = ADMIN_FILE, heartbeat: Path = HEARTBEAT,
+                    extra: Optional[Dict[str, Any]] = None) -> None:
     """Ask skystack_server.py to restart. Raises PermissionError (wrong password)
-    or RuntimeError (no server running to do it)."""
+    or RuntimeError (no server running to do it). extra goes into the request,
+    e.g. {"branch": ...} to restart on another git branch (skystack/branches.py)."""
     if restart_needs_password(visitor, admin_file) and not check_password(password, admin_file):
         time.sleep(1.0)   # slows down guessing
         raise PermissionError("Wrong password.")
@@ -131,7 +133,7 @@ def request_restart(visitor, password: Optional[str] = None, request: Path = RES
         raise RuntimeError("skystack_server.py isn't running, so there's nothing to restart from here. "
                            "Start it with: python skystack_server.py")
     who = getattr(visitor, "login", None) or ("this PC" if getattr(visitor, "local", False) else "unknown")
-    _write(request, {"requested_by": who, "time": datetime.now().isoformat(timespec="seconds")})
+    _write(request, {**(extra or {}), "requested_by": who, "time": datetime.now().isoformat(timespec="seconds")})
 
 
 def take_restart_request(request: Path = RESTART_REQUEST) -> Optional[Dict[str, Any]]:
