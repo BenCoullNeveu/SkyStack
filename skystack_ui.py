@@ -3686,6 +3686,107 @@ def render_account_panel() -> None:
                     st.error(f"**FAIL** {e}")
 
 
+SWITCH_STATUS = {"ok": "success", "reverted": "warning", "failed": "error", "broken": "error"}
+
+
+def render_test_page() -> None:
+    """Test (owner only): run the server on another git branch, e.g. a feature branch before
+    it's merged into main. skystack/branches.py does the switch, the check and the way back."""
+    from skystack import admin, branches, jobs
+
+    st.markdown("### Test a branch")
+    st.caption("Switch the server to another git branch, e.g. a feature branch before it's merged into main. "
+               "The server restarts on it; if its dashboard doesn't come up, it goes back to the branch it "
+               "was on by itself. Running jobs must finish first. Uncommitted changes go along to the other "
+               "branch (or, where they'd clash with it, stop the switch).")
+    try:
+        current = branches.current_branch()
+        all_branches = branches.list_branches()
+        changed = branches.uncommitted()
+    except branches.SwitchError as e:
+        st.error(f"**FAIL** git: {e}")
+        return
+    here = next((b for b in all_branches if b["current"]), None)
+    line = f"Running on **{current or 'no branch (detached HEAD)'}**"
+    if here:
+        line += f" · `{branches.git('rev-parse', '--short', 'HEAD', check=False)}` {here['subject']}"
+        if here["upstream"] and (here["ahead"] or here["behind"]):
+            line += f" · vs GitHub: {here['ahead']} ahead, {here['behind']} behind"
+    st.markdown(line)
+    if changed:
+        st.caption(f"Uncommitted changes ({len(changed)}): " + ", ".join(f"`{c}`" for c in changed[:12])
+                   + (" …" if len(changed) > 12 else ""))
+
+    last = branches.last_switch()
+    if last:
+        kind = SWITCH_STATUS.get(last.get("status"), "info")
+        head = (f"Last switch {str(last.get('time', '')).replace('T', ' ')}: {last.get('from')} → "
+                f"{last.get('to')}, **{last.get('status')}**")
+        getattr(st, kind)(head)
+        with st.expander("Log of the last switch"):
+            st.code("\n".join(last.get("log") or []) or "(empty)", language=None)
+
+    if st.button("Check GitHub for branches", key="branches_fetch",
+                 help="git fetch: new branches and commits pushed to GitHub"):
+        try:
+            with st.spinner("Fetching…"):
+                branches.fetch()
+            st.rerun()
+        except branches.SwitchError as e:
+            st.error(f"**FAIL** {e}")
+
+    st.dataframe([{
+        "Branch": ("▶ " if b["current"] else "") + b["name"],
+        "Where": " + ".join(w for w, on in (("this PC", b["local"]), ("GitHub", b["remote"])) if on),
+        "Last commit": str(b.get("date") or "")[:16].replace("T", " "),
+        "Message": b.get("subject"),
+        "vs main": "" if b["name"] == branches.MAIN else f"{b['ahead_main']} ahead, {b['behind_main']} behind",
+        "Test page": "yes" if b["has_test_page"] else "no",
+    } for b in all_branches], hide_index=True, width="stretch")
+
+    status = admin.server_status()
+    if status is None:
+        st.warning("skystack_server.py isn't running (this dashboard was started on its own), so it can't "
+                   "switch branches from here.")
+        return
+    running = jobs.running_job()
+    if running:
+        st.info(f"A **{running['stage']}** job is running: switch once it's done.")
+
+    by_name = {b["name"]: b for b in all_branches}
+    others = [b["name"] for b in all_branches if not b["current"]]
+    pull = bool(here and here["upstream"] and here["behind"] and not here["ahead"])
+    choices = ([current] if pull else []) + others
+    if not choices:
+        st.caption("No other branch to switch to.")
+        return
+    default = next((n for n in choices if n != branches.MAIN), choices[0])
+    pick = st.selectbox("Branch", choices, index=choices.index(default), key="branch_pick",
+                        format_func=lambda n: f"{n} (update: {by_name[n]['behind']} new commit(s) on GitHub)"
+                        if n == current else n)
+    chosen = by_name[pick]
+    if not chosen["has_test_page"]:
+        st.warning(f"**{pick} has no Test page** (it was made before this one), so you can't switch back from "
+                   f"the dashboard while it runs. To come back, on this PC: `git switch {current or branches.MAIN}`"
+                   ", then Restart server in the sidebar.")
+    if chosen["name"] != branches.MAIN and chosen["behind_main"]:
+        st.caption(f"{pick} is {chosen['behind_main']} commit(s) behind main: what's been added to main since "
+                   "isn't in it.")
+    needs = admin.restart_needs_password(VISITOR)
+    pw = st.text_input("Restart password", type="password", key="branch_pw") if needs else None
+    label = f"Update {pick} and restart" if pick == current else f"Switch to {pick} and restart"
+    if st.button(label, type="primary", key="branch_switch", disabled=bool(running),
+                 help="The server checks the branch's dashboard, then restarts on it (about a minute). This page "
+                      "reloads by itself; other open pages are asked to."):
+        try:
+            branches.request_switch(VISITOR, pick, pw)
+            st.html(restart_notice.asked_html(), unsafe_allow_javascript=True)
+            st.success(f"SUCCESS Switching to {pick}. The dashboard is down for about a minute while it's checked "
+                       "and restarted; this page reloads by itself.")
+        except (PermissionError, ValueError, RuntimeError, branches.SwitchError) as e:
+            st.error(f"**FAIL** {e}")
+
+
 def render_users_page() -> None:
     """Accounts (server PC only): who can sign in, their role and devices."""
     from skystack import accounts
@@ -3892,18 +3993,21 @@ st.fragment(render_job_watch, run_every=5)(_seen_jobs)   # e.g. a submitted revi
 render_sidebar()
 if "flash" in st.session_state:
     st.toast(st.session_state.pop("flash"))
-PAGES = {"targets": "Targets", "darks": "Calibration", **({"users": "Users"} if VISITOR.local else {})}
+PAGES = {"targets": "Targets", "darks": "Calibration", **({"users": "Users"} if VISITOR.local else {}),
+         **({"test": "Test"} if VISITOR.role == "owner" else {})}
 _page = st.segmented_control("Page", list(PAGES), format_func=PAGES.get, label_visibility="collapsed",
                              default=st.query_params.get("page") if st.query_params.get("page") in PAGES else "targets",
                              key="page")
 if _page is None:   # clicking the selected one again unselects it: stay where we were
     _page = st.query_params.get("page") if st.query_params.get("page") in PAGES else "targets"
-if _page in ("darks", "users"):
+if _page in ("darks", "users", "test"):
     st.query_params["page"] = _page
     if _page == "darks":
         render_darks_page(config)
         render_unusable_masters(config)
         render_small_flat_batches(config)
+    elif _page == "test":
+        render_test_page()
     else:
         render_users_page()
     st.stop()

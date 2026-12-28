@@ -14,7 +14,9 @@ closes. Without it, publish once by hand (see README, "Remote access").
 
 The dashboard's "Restart server" (sidebar > Server) asks it to restart: it
 stops the dashboard and the triage server and starts itself again with the
-same arguments, so code changes take effect (see skystack/admin.py).
+same arguments, so code changes take effect (see skystack/admin.py). The
+Test page restarts it on another git branch, and back on the previous one if
+the new one doesn't come up (see skystack/branches.py).
 
 Run it from your logged-in Windows session (e.g. a Task Scheduler task "At
 log on"), not as a service: PixInsight needs the desktop. Ctrl+C stops it.
@@ -30,7 +32,7 @@ from pathlib import Path
 from astro_utils.config_loader import load_config
 from datetime import datetime
 
-from skystack import admin, jobs, schedule
+from skystack import admin, branches, jobs, schedule
 from skystack.remote_access import ACT_AS_ENV, AccessConfig, tailscale_serve
 from skystack.triage_server import TriageServer
 
@@ -177,8 +179,14 @@ def main():
             tailscale_serve(False, access)
     if restart:
         # a new process, so changed code is loaded; running jobs are separate processes and carry on
-        logger.info("Starting again: %s", " ".join([sys.executable, *sys.argv]))
-        subprocess.Popen([sys.executable, *sys.argv], cwd=REPO_ROOT)
+        def start() -> subprocess.Popen:
+            logger.info("Starting again: %s", " ".join([sys.executable, *sys.argv]))
+            return subprocess.Popen([sys.executable, *sys.argv], cwd=REPO_ROOT)
+
+        if restart.get("branch"):   # the Test page: switch, check it works, else back to this branch
+            branches.restart_on_branch(restart, start, access.dashboard_port)
+        else:
+            start()
 
 
 if __name__ == "__main__":
