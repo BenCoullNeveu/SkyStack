@@ -12,6 +12,14 @@ MAD of the group's measured frames):
     star count below median - 1.5 sigma
     FWHM above median + 2 sigma
 
+In "Full automatique" (skystack/full_auto.py) only, two more cuts, against the frame's own
+night within the group (nights with and without the Moon don't compare):
+
+    background (median) above the night's median + 4 sigma, and at least 30 % above it
+    PSF SNR below the night's median - 4 sigma, and at least 30 % below it
+
+(snr_sigma does the same on the SNR estimate; off by default, it barely moves with clouds.)
+
 Frames without metrics are kept. The decisions are saved like a reviewer's
 (TRIAGE/decisions/<session>_auto.json), so the manual triage (the backup, for clouds and
 the like the cuts miss) can start from them. Rejected frames always go to REJECTED/
@@ -32,7 +40,10 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 logger = logging.getLogger(__name__)
 
 REVIEWER = "auto (suggested cuts)"
-DEFAULT_RULES = {"eccentricity": 0.65, "stars_sigma": 1.5, "fwhm_sigma": 2.0}
+DEFAULT_RULES = {"eccentricity": 0.65, "stars_sigma": 1.5, "fwhm_sigma": 2.0,
+                 "median_sigma": 4.0, "psf_snr_sigma": 4.0, "snr_sigma": None, "min_deviation": 0.3}
+NIGHT_CUTS = (("median", "low", "median_sigma"), ("psf_snr", "high", "psf_snr_sigma"),
+              ("snr", "high", "snr_sigma"))      # Full automatique only, per night
 MIN_GROUP_FOR_SIGMA = 3      # a robust sigma from fewer frames means nothing
 WARN_REJECTED_FRACTION = 0.4
 
@@ -105,11 +116,37 @@ def suggest_cuts(rows: Iterable[Mapping[str, Any]], rules: Optional[Mapping[str,
     return out
 
 
-def failures(row: Mapping[str, Any], cuts: Mapping[str, Mapping[str, float]]) -> List[str]:
+def suggest_night_cuts(rows: Iterable[Mapping[str, Any]], rules: Optional[Mapping[str, Any]] = None
+                       ) -> Dict[str, Dict[str, Dict[str, float]]]:
+    """{group: {night: {metric: threshold}}}: the NIGHT_CUTS, a robust sigma within each night
+    of a group. A threshold is never closer to the median than min_deviation (0.3 = 30 %):
+    on a steady night sigma is under 1 % and would reject good frames."""
+    rules = {**DEFAULT_RULES, **(rules or {})}
+    floor = float(rules.get("min_deviation") or 0)
+    nights: Dict[tuple, List[Mapping[str, Any]]] = {}
+    for r in rows:
+        nights.setdefault((group_of(r.get("filter"), r.get("exptime")), str(r.get("night"))), []).append(r)
+    out: Dict[str, Dict[str, Dict[str, float]]] = {}
+    for (g, night), members in nights.items():
+        for key, better, rule in NIGHT_CUTS:
+            vals = [v for v in (_value(r, key) for r in members) if v is not None]
+            if rules.get(rule) is None or len(vals) < MIN_GROUP_FOR_SIGMA:
+                continue
+            med = _robust(vals, better, 0)
+            s = _robust(vals, better, float(rules[rule]))
+            s = max(s, med * (1 + floor)) if better == "low" else min(s, med * (1 - floor))
+            out.setdefault(g, {}).setdefault(night, {})[key] = float(f"{s:.6g}")   # backgrounds are ~0.0005
+    return out
+
+
+def failures(row: Mapping[str, Any], cuts: Mapping[str, Mapping[str, float]],
+             night_cuts: Optional[Mapping[str, Mapping[str, Mapping[str, float]]]] = None) -> List[str]:
     from skystack.frame_metrics import METRICS
 
     out = []
-    for key, limit in (cuts.get(group_of(row.get("filter"), row.get("exptime"))) or {}).items():
+    group = group_of(row.get("filter"), row.get("exptime"))
+    limits = {**(cuts.get(group) or {}), **(((night_cuts or {}).get(group) or {}).get(str(row.get("night"))) or {})}
+    for key, limit in limits.items():
         v = _value(row, key)
         if v is None:
             continue
@@ -119,16 +156,35 @@ def failures(row: Mapping[str, Any], cuts: Mapping[str, Mapping[str, float]]) ->
     return out
 
 
-def decide(rows: List[Mapping[str, Any]], rules: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """{cuts, rejected: {key: [reasons]}, groups: {group: {total, rejected}}} for frames
-    {key, filter, exptime, metrics}."""
+def night_medians(rows: Iterable[Mapping[str, Any]], rejected: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Per group and night: frames, rejected, and the median background, PSF SNR and stars. A
+    night bad from start to end trips no relative cut: these are for whoever checks it."""
+    nights: Dict[tuple, List[Mapping[str, Any]]] = {}
+    for r in rows:
+        nights.setdefault((group_of(r.get("filter"), r.get("exptime")), str(r.get("night"))), []).append(r)
+    out = []
+    for (g, night), members in sorted(nights.items()):
+        entry = {"group": g, "night": night, "frames": len(members),
+                 "rejected": sum(r["key"] in rejected for r in members)}
+        for key in ("median", "psf_snr", "stars"):
+            entry[key] = _robust([v for v in (_value(r, key) for r in members) if v is not None], "low", 0)
+        out.append(entry)
+    return out
+
+
+def decide(rows: List[Mapping[str, Any]], rules: Optional[Mapping[str, Any]] = None,
+           night_cuts: bool = False) -> Dict[str, Any]:
+    """{cuts, night_cuts, rejected: {key: [reasons]}, groups: {group: {total, rejected}}, nights}
+    for frames {key, filter, exptime, night, metrics}. night_cuts: the background and SNR cuts
+    too (Full automatique)."""
     cuts = suggest_cuts(rows, rules)
+    per_night = suggest_night_cuts(rows, rules) if night_cuts else {}
     rejected, groups = {}, {}
     for r in rows:
         g = groups.setdefault(group_of(r.get("filter"), r.get("exptime")), {"total": 0, "rejected": 0, "measured": 0})
         g["total"] += 1
         g["measured"] += bool(r.get("metrics"))
-        why = failures(r, cuts)
+        why = failures(r, cuts, per_night)
         if why:
             rejected[r["key"]] = why
             g["rejected"] += 1
@@ -136,7 +192,8 @@ def decide(rows: List[Mapping[str, Any]], rules: Optional[Mapping[str, Any]] = N
         if g["total"] and g["rejected"] / g["total"] > WARN_REJECTED_FRACTION:
             logger.warning("Auto triage: %s: %d of %d frames rejected -- check it in the manual triage",
                            name, g["rejected"], g["total"])
-    return {"cuts": cuts, "rejected": rejected, "groups": groups}
+    return {"cuts": cuts, "night_cuts": per_night, "rejected": rejected, "groups": groups,
+            "nights": night_medians(rows, rejected)}
 
 
 # ---------------------------------------------------------------------------

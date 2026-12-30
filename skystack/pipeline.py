@@ -1117,10 +1117,12 @@ def stage_triage_auto(
     target: str,
     sessions: Optional[List[str]] = None,
     scope: str = "pending",
+    night_cuts: bool = False,
 ) -> Path:
     """Triage without a review: the page's suggested cuts per filter/exposure group
     (skystack/auto_triage.py). Writes a manifest and a decisions file, as a review would
-    (no page is built); returns the decisions file, for stage_apply_triage(delete=False)."""
+    (no page is built); returns the decisions file, for stage_apply_triage(delete=False).
+    night_cuts: the background and SNR cuts too (Full automatique)."""
     from skystack import auto_triage as A
     from skystack.triage import DECISIONS_FORMAT, MANIFEST_FORMAT, _frame_info, new_session_id
 
@@ -1132,7 +1134,7 @@ def stage_triage_auto(
     metrics, _ = _triage_metrics(target, frames)
     rows = [{"key": f.relative_to(paths.root).as_posix(), "path": f, **_frame_info(f), "metrics": metrics.get(f.name)}
             for f in sorted(frames)]
-    result = A.decide(rows, A.settings(config)["rules"])
+    result = A.decide(rows, A.settings(config)["rules"], night_cuts)
     session_id = new_session_id()
     created = datetime.now(timezone.utc).isoformat(timespec="seconds")
     label = ", ".join(sessions) if sessions else "all sessions"
@@ -1150,6 +1152,7 @@ def stage_triage_auto(
         "total": len(rows), "kept_count": len(rows) - len(rejected),
         "discarded": rejected, "metric_rejected": rejected, "overrides": {},
         "metric_cuts": result["cuts"], "reasons": result["rejected"], "groups": result["groups"],
+        "nights": result["nights"], **({"night_cuts": result["night_cuts"]} if night_cuts else {}),
     }
     out = paths.triage_dir / "decisions" / f"{session_id}_auto.json"
     out.parent.mkdir(parents=True, exist_ok=True)
