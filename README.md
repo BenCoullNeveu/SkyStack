@@ -152,6 +152,29 @@ at a time because all PixInsight work shares one set of control files.
 Settings live under `registered_output_dir`, `measurement`, `platesolve`, `registration`,
 `remote_triage`, `stacking`, `postprocess`, `continuum`, `color_image` and `client_export` in [config.yaml](config.yaml).
 
+## Delivering to the SkyShare site
+
+`python run_routine.py deliver-to-site "M 31 [1a2b3c4d] for First Last"` sends the target's last client zip and
+the night's summary (kept, rejected, exposure and integration per filter) to the SkyShare site
+([skystack/site_delivery.py](skystack/site_delivery.py)). It runs only by hand and changes nothing in the pipeline.
+Closing the delivery shows the files to the client and marks the night delivered, so it asks first (`--yes` to skip).
+
+- Set the key in the `OPS_KEY_SKYSTACK` environment variable (never in config.yaml). The site is
+  `site_delivery.base_url`, or the `SITE_BASE_URL` environment variable.
+- The session code is read from the target's name (`M 31 [1a2b3c4d]`, with or without ` for First Last`); `--code 1a2b3c4d` gives it for a target named otherwise.
+- `--dry-run` shows what would be sent, without any network call. `--zip` sends another zip, `--replace` replaces
+  what the client already has, `--notes` adds a note.
+- `--prepare` sends everything but doesn't close: the client sees nothing and gets no e-mail until the delivery is
+  validated in the site's admin (`prepare_on_site`, which "Full automatique" uses).
+- The preview JPEG next to the zip is sent too, reduced to 2000 px. If it can't be, the delivery goes on without it.
+- **From another machine** (one with only the Dropbox CLIENT DATA): `export` writes `night_summary.json` next to the
+  zip, with the summary, the session code (`export --code 1a2b3c4d` if it isn't in the target's name), and the names
+  of the zip and its JPEG. When that file is there, deliver-to-site uses it instead of the local data. On that
+  machine, point `client_export.output_dir` at its CLIENT DATA folder (or pass `--zip`). A zip that isn't fully
+  synced is refused.
+- After a cut, run the same command again: it carries on from the last part sent (progress is in
+  `<data_root>/LOGS/site_deliveries/`; or `pipeline_jobs/site_deliveries/` without the data; don't delete it while a delivery is open).
+
 ## Folder layout
 
 With `data_root` set in config.yaml ([skystack/layout.py](skystack/layout.py)):
@@ -351,7 +374,7 @@ Notes:
 - Packages (example): astropy, numpy, matplotlib, pandas, pyyaml
 Install with pip, e.g.:
 ```sh
-pip install astropy xisf numpy matplotlib pandas pyyaml
+pip install astropy xisf numpy matplotlib pandas pyyaml requests
 ```
 
 ## Usage

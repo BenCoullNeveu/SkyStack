@@ -1,7 +1,7 @@
 """Removing old client zips.
 
 Client zips live in <client_export.output_dir>/<target>/<date>_recent|_superseded/
-(<target>_<date>.zip and its <zip name>_preview.jpg), and older ones straight in
+(<target>_<date>.zip, its <zip name>_preview.jpg and night_summary.json), and older ones straight in
 <output_dir>/<target>/. Once a zip is older than
 client_export.cleanup.max_age_days (10; by its file date, so a re-export starts
 the count again; the owner can set another number in the dashboard, kept in
@@ -76,7 +76,9 @@ def client_zips(config: Mapping[str, Any]) -> List[Dict[str, Any]]:
 def old_zips(config: Mapping[str, Any], days: Optional[float] = None,
              now: Optional[datetime] = None, jobs_dir: Path = jobs.DEFAULT_JOBS_DIR) -> List[Dict[str, Any]]:
     """Client zips older than `days` (default cleanup.max_age_days), oldest first:
-    [{zip, target, files (the zip and its thumbnail), bytes, age_days}]."""
+    [{zip, target, files (the zip, its thumbnail and summary), bytes, age_days}]."""
+    from skystack.site_delivery import SUMMARY_FILE, has_shared_summary
+
     days = settings(config, jobs_dir)["max_age_days"] if days is None else float(days)
     now = now or datetime.now()
     out = []
@@ -89,6 +91,8 @@ def old_zips(config: Mapping[str, Any], days: Optional[float] = None,
         if age < days:
             continue
         files = [z] + sorted(z.parent.glob(f"{z.stem}_preview.*"))
+        if has_shared_summary(z):
+            files.append(z.with_name(SUMMARY_FILE))
         out.append({"zip": z, "target": item["target"], "files": files, "age_days": age,
                     "bytes": sum(f.stat().st_size for f in files if f.exists())})
     return sorted(out, key=lambda x: -x["age_days"])

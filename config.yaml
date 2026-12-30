@@ -292,6 +292,10 @@ client_export:
   master_format: fits       # fits | xisf
   compress: true
 
+site_delivery:              # run_routine.py deliver-to-site: send a client zip to the SkyShare site
+  base_url: https://www.skyshare-astro.com   # the SITE_BASE_URL environment variable wins over this
+  # The key is a secret: set the OPS_KEY_SKYSTACK environment variable, never here.
+
 ### === Triage settings (astro_triage package -- not used by run_routine.py) ===
 triage:
   backend: auto     # auto | cpu | mp | gpu
