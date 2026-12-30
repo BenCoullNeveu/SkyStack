@@ -245,6 +245,10 @@ def run_daily(config: Mapping[str, Any], jobs_dir: Path = jobs.DEFAULT_JOBS_DIR,
 
     result["ended"] = datetime.now().isoformat(timespec="seconds")
     _write_result(jobs_dir, result)
+
+    from skystack import full_auto
+    if full_auto.is_on(jobs_dir):
+        full_auto.queue_targets(config, result, jobs_dir)
     return result
 
 

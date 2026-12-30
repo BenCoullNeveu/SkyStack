@@ -3200,6 +3200,65 @@ def render_schedule_panel() -> None:
                         st.rerun()
 
 
+def render_full_auto_switch() -> None:
+    """Sidebar: the one switch of "Full automatique" (owner only)."""
+    from skystack import full_auto
+
+    s = full_auto.settings()
+    if VISITOR.role != "owner":
+        st.sidebar.caption("Full automatique: " + ("on" if s["enabled"] else "off"))
+        return
+    on = st.sidebar.toggle(
+        "Full automatique", value=s["enabled"], key="full_auto_on",
+        help="After the daily transfer, each client target runs on alone, one after the other: measure, register, "
+             "automatic triage, stack, post-processing, colour, client zip, prepared delivery. The client sees "
+             "nothing until you validate the delivery on the site. A target that looks wrong waits for you. "
+             "Off: the daily transfer stops after the calibration, as before. Turning it off stops a running "
+             "target before its next step.")
+    if on != s["enabled"]:
+        full_auto.set_enabled(on, VISITOR.login or "owner")
+        st.rerun()
+
+
+def render_full_auto_notice() -> None:
+    """Top-of-page notice: where the Full automatique targets stand, those to review first."""
+    from skystack import full_auto
+
+    entries = full_auto.targets()
+    if not entries:
+        return
+    label = {full_auto.HELD: "To review", full_auto.STOPPED: "Stopped", full_auto.WAITING_DELIVERY: "Zip ready",
+             full_auto.PREPARED: "To validate on the site", full_auto.RUNNING: "Running",
+             full_auto.QUEUED: "Queued"}
+    order = list(label)
+    held = sum(e["status"] == full_auto.HELD for e in entries.values())
+    with st.expander(f"Full automatique: {len(entries)} target{'s' if len(entries) > 1 else ''}"
+                     + (f", {held} to review" if held else ""), expanded=bool(held)):
+        for name, e in sorted(entries.items(), key=lambda kv: (order.index(kv[1]["status"]), kv[0])):
+            c1, c2, c3 = st.columns([5, 1, 1])
+            c1.markdown(f"**{name}** · {label[e['status']]} · {str(e.get('at'))[:16].replace('T', ' ')}")
+            if e.get("reason"):
+                (c1.warning if e["status"] == full_auto.HELD else c1.caption)(e["reason"])
+            if c2.button("Open", key=f"fa_open_{name}"):
+                st.session_state["current_target"] = name
+                st.rerun()
+            if (VISITOR.role == "owner" and e["status"] not in (full_auto.QUEUED, full_auto.RUNNING)
+                    and c3.button("Done", key=f"fa_done_{name}",
+                                  help="Reviewed: take it off this list. Until then, new lights for a target to "
+                                       "review don't start it again.")):
+                full_auto.dismiss(name)
+                st.rerun()
+            if e.get("nights"):
+                c1.dataframe([{"Filter": n["group"], "Night": n["night"], "Frames": n["frames"],
+                               "Rejected": n["rejected"], "Background": n.get("median"),
+                               "PSF SNR": n.get("psf_snr"), "Stars": n.get("stars")} for n in e["nights"]],
+                             hide_index=True, width="stretch",
+                             column_config={"Background": st.column_config.NumberColumn(format="%.6f"),
+                                            "PSF SNR": st.column_config.NumberColumn(format="%.2f"),
+                                            "Stars": st.column_config.NumberColumn(format="%.0f")})
+                c1.caption("Medians per night. A night veiled from start to end rejects nothing: compare them here.")
+
+
 def render_zip_cleanup_panel() -> None:
     """Sidebar (owner): client zips older than the clean-up age, removing them, and that age
     (set here, or config's client_export.cleanup.max_age_days). CLIENT DATA is only looked
@@ -3903,6 +3962,7 @@ def render_sidebar():
     render_account_panel()
     render_server_panel()
     render_schedule_panel()
+    render_full_auto_switch()
     render_zip_cleanup_panel()
     if VISITOR.role == "owner" and ACCESS.enabled:
         with st.sidebar.expander("Remote access"):
@@ -4169,6 +4229,7 @@ def _table_open() -> None:
 latest = LATEST = _latest_sessions(_config_key(config), tuple(df["name"]))
 # most recent session first (so last night's target opens by default); undated ones last, by name
 names = sorted(df["name"], key=lambda n: (latest[n] is None, -(latest[n].toordinal() if latest[n] else 0), n))
+render_full_auto_notice()
 render_daily_notice()
 render_triage_notice(_triage_todo(_config_key(config), tuple(names)))
 # Mosaic panels, and the framings split off a target (Details > Split or combine), are listed

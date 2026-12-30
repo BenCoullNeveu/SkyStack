@@ -167,6 +167,15 @@ auto_triage:                # triage without a review: the triage page's suggest
     eccentricity: 0.65      # reject above
     stars_sigma: 1.5        # reject star counts below median - 1.5 robust sigma
     fwhm_sigma: 2           # reject FWHM above median + 2 robust sigma
+    # the next ones only in "Full automatique", against the frame's own night (null: off)
+    median_sigma: 4         # reject a background above the night's median + 4 robust sigma
+    psf_snr_sigma: 4        # reject a PSF SNR below the night's median - 4 robust sigma
+    snr_sigma: null         # the same on the SNR estimate (barely moves with clouds)
+    min_deviation: 0.3      # ...and in every case at least 30 % away from the night's median
+
+full_auto:                  # "Full automatique" (one switch in the dashboard's sidebar, off by default): after the
+                            # daily transfer, each client target runs on alone up to the prepared delivery
+  max_unmeasured: 0.2       # more frames than this without metrics: the target waits for a review
 
 stacking:
   weighting: psf_signal     # psf_signal (PixInsight's PSF signal weight) | none | nebula | galaxy | dsc | custom

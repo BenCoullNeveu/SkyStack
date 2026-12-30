@@ -196,6 +196,10 @@ def build_parser():
                           "without the client export (default: auto for client targets, auto_triage."
                           "client_targets; else remote_triage.mode)")
     run.add_argument("--no-deliver", action="store_true", help="Same as --triage build")
+    run.add_argument("--full-auto", action="store_true",
+                     help="Queued by the daily transfer when \"Full automatique\" is on in the dashboard: triage "
+                          "auto, then on to the client zip and the prepared delivery; stops for a review when "
+                          "something looks wrong (skystack/full_auto.py)")
     add_reference_args(run)
     add_after_triage_args(run)
 
@@ -739,6 +743,9 @@ def main():
 
     target = require_target(args)
 
+    if cmd == "run" and args.full_auto:
+        from skystack import full_auto
+        return full_auto.run(config, target, args, sessions)
     if cmd == "run":
         mode = "build" if args.no_deliver else (args.triage or P.default_triage_mode(config, target))
         if not args.skip_transfer:

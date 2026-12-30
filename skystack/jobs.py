@@ -129,6 +129,7 @@ def pipeline_argv(
     op_id: Optional[str] = None,
     note: Optional[str] = None,
     new_name: Optional[str] = None,
+    full_auto: bool = False,
 ) -> List[str]:
     """Arguments for run_routine.py; options that don't apply to `stage` are ignored."""
     if stage not in STAGES:
@@ -156,6 +157,7 @@ def pipeline_argv(
         argv += ["--skip-calibrate"] if skip_calibrate else []
         argv += ["--skip-register"] if skip_register else []
         argv += ["--triage-scope", "all"] if triage_scope == "all" else []
+        argv += ["--full-auto"] if full_auto else []
         if triage_mode:
             argv += ["--triage", triage_mode]
         elif not deliver:
