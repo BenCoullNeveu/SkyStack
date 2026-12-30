@@ -164,6 +164,8 @@ Closing the delivery shows the files to the client and marks the night delivered
 - The session code is read from the target's name (`M 31 [1a2b3c4d]`, with or without ` for First Last`); `--code 1a2b3c4d` gives it for a target named otherwise.
 - `--dry-run` shows what would be sent, without any network call. `--zip` sends another zip, `--replace` replaces
   what the client already has, `--notes` adds a note.
+- `--prepare` sends everything but doesn't close: the client sees nothing and gets no e-mail until the delivery is
+  validated in the site's admin (`prepare_on_site`, which "Full automatique" uses).
 - The preview JPEG next to the zip is sent too, reduced to 2000 px. If it can't be, the delivery goes on without it.
 - **From another machine** (one with only the Dropbox CLIENT DATA): `export` writes `night_summary.json` next to the
   zip, with the summary, the session code (`export --code 1a2b3c4d` if it isn't in the target's name), and the names

@@ -7,6 +7,10 @@ skystack/delivery.py, which sends triage pages to reviewers.
     open the delivery -> upload the zip in parts -> send the preview image
         -> close it with the night's summary
 
+With prepared (deliver-to-site --prepare, and the pipeline's "Full automatique"), the last step
+marks the delivery ready instead of closing it: the client sees nothing and gets no e-mail until
+someone validates it in the site's admin.
+
 Closing shows the files to the client and marks the night delivered; the site sends its
 own e-mail. The session code (8 hex characters) comes from the target's name,
 "<target> [code] for <client>" (or just "<target> [code]"), or from --code.
@@ -535,9 +539,15 @@ class Site:
 # The delivery
 # ---------------------------------------------------------------------------
 
+def prepare_on_site(config: Mapping[str, Any], target: str, zip_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Send everything and leave the delivery to be validated on the site ("Full automatique")."""
+    return deliver(config, prepare(config, target, zip_path=zip_path), prepared=True)
+
+
 def deliver(config: Mapping[str, Any], plan: Plan, replace: bool = False, continue_open: bool = False,
-            sleep: Callable[[float], None] = time.sleep) -> Dict[str, Any]:
-    """Open, upload, close. {"id", "files", "state_file", "preview" (sent or not)}. Run again after a cut, it carries on."""
+            sleep: Callable[[float], None] = time.sleep, prepared: bool = False) -> Dict[str, Any]:
+    """Open, upload, close. {"id", "files", "state_file", "preview" (sent or not)}. Run again after a cut, it carries on.
+    prepared: marked ready instead of closed, for someone to validate on the site."""
     site = Site(base_url(config), api_key(), sleep)
     path = state_path(config, site.url, plan.code)
     state = _load(path)
@@ -547,7 +557,14 @@ def deliver(config: Mapping[str, Any], plan: Plan, replace: bool = False, contin
     if state.get("closed"):
         state = {}   # that one is over: this is a new delivery
 
-    delivery_id = _open(site, plan, state, replace, continue_open)
+    try:
+        delivery_id = _open(site, plan, state, replace, continue_open)
+    except SiteError as e:
+        if (prepared and e.status == 409 and "prepared delivery" in e.site_message.lower()
+                and state.get("ready_sent") and state.get("zip") == plan.fingerprint):
+            logger.info("This zip is already prepared on the site")
+            return {"id": state["delivery_id"], "files": 1, "state_file": str(path)}
+        raise
     if state.get("delivery_id") != delivery_id:
         state = {"site": site.url, "code": plan.code, "target": plan.target, "kind": KIND, "replace": replace,
                  "delivery_id": delivery_id}
@@ -570,6 +587,8 @@ def deliver(config: Mapping[str, Any], plan: Plan, replace: bool = False, contin
             _forget_upload(path, state)
             _upload(site, plan, path, state)
     sent = _send_preview(site, plan)   # before closing, so the client finds it with the files
+    if prepared:
+        return {**_ready(site, path, state, plan.summary), "preview": sent}
     return {**_close(site, path, state, plan.summary), "preview": sent}
 
 
@@ -693,6 +712,14 @@ def _upload(site: Site, plan: Plan, path: Path, state: Dict[str, Any]) -> None:
     _save(path, state)
 
 
+def _ready(site: Site, path: Path, state: Dict[str, Any], summary: Mapping[str, Any]) -> Dict[str, Any]:
+    """The site answers the same when asked twice, so a lost answer needs no care."""
+    state.update(ready_sent=True)
+    _save(path, state)
+    files = site.post(f"/{state['delivery_id']}/ready", {"summary": summary}).get("files")
+    return {"id": state["delivery_id"], "files": files, "state_file": str(path)}
+
+
 def _close(site: Site, path: Path, state: Dict[str, Any], summary: Mapping[str, Any]) -> Dict[str, Any]:
     asked_before = bool(state.get("close_sent"))
     state.update(close_sent=True, summary=dict(summary))
@@ -725,7 +752,7 @@ def _finish_earlier(site: Site, path: Path, state: Dict[str, Any], plan: Plan) -
 
 def command(config: Mapping[str, Any], target: str, code: Optional[str] = None, zip_path: Optional[Path] = None,
             notes: Optional[str] = None, replace: bool = False, continue_open: bool = False, dry_run: bool = False,
-            confirmed: bool = False, ask: Callable[[str], str] = input) -> List[str]:
+            confirmed: bool = False, ask: Callable[[str], str] = input, prepared: bool = False) -> List[str]:
     """run_routine.py deliver-to-site: the lines to print at the end."""
     plan = prepare(config, target, code, zip_path, notes)
     site = base_url(config)
@@ -734,13 +761,14 @@ def command(config: Mapping[str, Any], target: str, code: Optional[str] = None, 
         return ["Dry run: nothing was sent."]
     api_key()   # missing: say so before asking
     if not confirmed:
-        what = "REPLACE what the client has" if replace else "show the files to the client and mark the night delivered"
+        what = "prepare the delivery; the client sees nothing until it is validated on the site" if prepared else \
+            "REPLACE what the client has" if replace else "show the files to the client and mark the night delivered"
         try:
-            answer = ask(f"This will {what}. Deliver? [y/N] ")
+            answer = ask(f"This will {what}. {'Send' if prepared else 'Deliver'}? [y/N] ")
         except EOFError:
             raise DeliveryError("Nobody to confirm; nothing sent. Use --yes to go ahead without asking.") from None
         if answer.strip().lower() != "y":
             raise DeliveryError("Not confirmed; nothing sent.")
-    done = deliver(config, plan, replace=replace, continue_open=continue_open)
-    return [f"Delivered: session {plan.code}, {done['files']} file(s), delivery {done['id']}.",
+    done = deliver(config, plan, replace=replace, continue_open=continue_open, prepared=prepared)
+    return [f"{'Prepared, to validate on the site' if prepared else 'Delivered'}: session {plan.code}, {done['files']} file(s), delivery {done['id']}.",
             *(["Preview image: " + ("sent." if done["preview"] else "not sent.")] if "preview" in done else [])]

@@ -109,6 +109,8 @@ class FakeSite:
         if step == "deliveries":
             return self.open(data)
         d = self.deliveries.get(request.path.split("/")[4])
+        if step == "ready" and d and d["state"] == "ready":
+            return 200, {"ok": True, "files": len(d["files"])}
         if not d or (d["state"] != "open" and step != "abort"):
             return 409, {"error": "Delivery not open"}
         if step == "create":
@@ -118,6 +120,9 @@ class FakeSite:
             self.uploads[upload] = up
             return 200, {"uploadId": upload, "fileId": up["file"], "partSize": PART,
                          "partCount": math.ceil(data["size"] / PART)}
+        if step == "ready":
+            d.update(state="ready", summary=data["summary"])
+            return 200, {"ok": True, "files": len(d["files"])}
         if step == "close":
             if not d["files"]:
                 return 400, {"error": "No file in this delivery"}
@@ -151,6 +156,8 @@ class FakeSite:
         if data["code"] not in self.sessions:
             return 404, {"error": "Unknown session"}
         for id_, d in self.deliveries.items():
+            if d["state"] == "ready":
+                return 409, {"error": "A prepared delivery is waiting for validation. Discard it in the admin first."}
             if d["state"] == "open":
                 return 200, {"ok": True, "id": id_, "reused": True}
         closed = next((i for i, d in self.deliveries.items() if d["state"] == "closed"), None)
@@ -300,6 +307,23 @@ def test_a_full_delivery(exported, site, caplog):
     saved = open(done["state_file"], encoding="utf-8").read()
     for text in (caplog.text, saved):
         assert KEY not in text and "Signature" not in text
+
+
+def test_a_prepared_delivery_is_never_closed(exported, site):
+    config, _, out = exported
+    site.fail["ready"] = ["lost"]
+    first = _deliver(config, prepared=True)
+    d = _only(site)
+    assert d["state"] == "ready" and d["summary"] == SUMMARY and list(d["files"].values()) == [out.read_bytes()]
+    assert site.steps("close") == [] and site.steps("ready") == [200, 200]
+    puts = len(site.steps("put"))
+    assert _deliver(config, prepared=True)["id"] == first["id"]          # asked again: nothing sent twice
+    assert len(site.steps("put")) == puts and len(site.deliveries) == 1
+    with pytest.raises(D.SiteError, match="waiting for validation"):      # nor closed behind the admin's back
+        _deliver(config)
+    assert d["state"] == "ready" and site.steps("close") == []
+    d["state"] = "discarded"                                              # in the site's admin
+    assert _deliver(config, prepared=True)["id"] != first["id"] and len(site.deliveries) == 2
 
 
 def test_an_interrupted_upload_carries_on(exported, site):

@@ -358,6 +358,8 @@ def build_parser():
     dts.add_argument("--zip", type=Path, help="Client zip to send (default: the target's last export)")
     dts.add_argument("--notes", help="A note for the client, with the summary")
     dts.add_argument("--replace", action="store_true", help="Replace what the client already received")
+    dts.add_argument("--prepare", action="store_true",
+                     help="Send everything but show nothing to the client: the delivery waits to be validated on the site")
     dts.add_argument("--continue-open", action="store_true",
                      help="Use a delivery left open on the site that this machine has no record of "
                           "(check in the site's admin that it holds no file)")
@@ -816,7 +818,7 @@ def main():
         try:
             for line in site_delivery.command(config, target, args.code, args.zip, args.notes, replace=args.replace,
                                               continue_open=args.continue_open, dry_run=args.dry_run,
-                                              confirmed=args.yes):
+                                              confirmed=args.yes, prepared=args.prepare):
                 print(line)
         except site_delivery.DeliveryError as e:
             raise SystemExit(f"Not delivered: {e}")
